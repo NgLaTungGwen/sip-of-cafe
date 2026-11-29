@@ -42,7 +42,9 @@ only the tests your change affects, once, after you return. So run it after your
 and again after every review fix you are sent, and report each result:
 
 - When a targeted test fails, fix the code and run it again until it passes.
-  Never weaken, skip or delete the test to make it pass. A failing typecheck
+  Never weaken, skip or delete the test to make it pass. If two fixes in a
+  row leave the same tests failing with the same error, stop and report the
+  test, the error and what you tried. A failing typecheck
   gets at most two fixes; if it still fails, stop and report the command,
   the end of its output and what you tried.
 - Run only the test files you added or changed, and the typecheck of each

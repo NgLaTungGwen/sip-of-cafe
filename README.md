@@ -120,6 +120,20 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.21.8:** run limits.
+  - A failing test still has no fixed round limit, but two fix rounds in a
+    row that leave the same tests failing with the same error stop the
+    loop. The coder, the worker or synthesis then reports it with a
+    diagnosis: the code, the environment, a flaky test, or a test the spec
+    contradicts. Before this change, a test that failed because of the
+    environment or a flake used up the unit's whole budget. Tests are still
+    never weakened.
+  - The parallel cap comes from Claude Code's subagent limit: a worker and
+    its four reviewers hold 5 slots, so 20 slots allow 4 workers. The cap
+    follows `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` when it is set lower.
+  - `cost-report.py --record` prints a `WARNING:` line when the agents wrote
+    no 1-hour cache, which happens if Claude Code renames or drops
+    `experimental.cacheTtl`. The final report passes that line on.
 - **0.21.7:** the guard fails closed, and the run's agents get no
   connectors.
   - The hook ran `python` directly, so on a machine with only `python3` it
