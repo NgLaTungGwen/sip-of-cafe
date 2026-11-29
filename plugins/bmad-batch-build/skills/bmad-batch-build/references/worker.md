@@ -57,8 +57,7 @@ code gets only the edge-case and verification-gap layers; the intent auditor
 runs only for L units or when an interface changed. Every review layer runs
 on Sonnet (a pinned fact replaces step-04's same-model rule); only the plan
 needs Opus. All keep the default 5-minute cache. Sonnet workers that planned
-too skipped the review in 31 of 47 units (2026-10-21/22), while Opus workers
-completed the workflow in 62 of 67. So the plan is the planner's, and the
+too often skipped the review, so the plan is the planner's, and the
 worker runs the gate on its own unit before it replies (step 3): a missing
 review pass sends it back to the review step, not to a redispatch. The
 code itself is written by the `<agents>haiku-implementer` agent that the worktree's
@@ -205,8 +204,7 @@ Work only inside <wt>. Never read, edit or run anything elsewhere in <root> (the
    one you are in, record the findings still open in the spec's review log as
    deferred, and list them under REMAINING in your reply. The orchestrator
    builds them as a unit of their own; a unit that runs on past its budget
-   holds up everything behind it (sonar-zero-5: 315 min, about 12 coder
-   rounds).
+   holds up everything behind it.
 3. When the workflow halts, and only once every implementation subagent you
    launched has returned, check your own unit with the orchestrator's gate,
    in one Bash call:

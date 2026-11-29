@@ -3,6 +3,7 @@
 Each fix to a script should add a case here that fails without the fix.
 """
 import contextlib
+import glob
 import importlib.util
 import io
 import json
@@ -4579,6 +4580,29 @@ class ProjectValues(unittest.TestCase):
             rc, out = self.branch(dict(prof, base="main"), "feat", slug)
             self.assertEqual(rc, 2, (prof, slug))
             self.assertTrue(out.startswith("BRANCH invalid: "), out)
+
+
+class NoIncidentsInPrompts(unittest.TestCase):
+    """Dated incidents and run names in the prompts cost tokens on every run
+    and read as rules; they live in RATIONALE.md, the prompts keep the rule."""
+
+    STORY = re.compile(r"sonar-zero|review-workspace-pr-size|fix-flaky-login-token|ti-port|\b20\d\d-\d\d-\d\d\b")
+
+    def test_prompts_carry_rules_not_incident_history(self):
+        plugin = os.path.dirname(os.path.dirname(SKILL_DIR))
+        prompts = glob.glob(os.path.join(plugin, "skills", "*", "SKILL.md")) + \
+            glob.glob(os.path.join(SKILL_DIR, "references", "*.md")) + \
+            glob.glob(os.path.join(plugin, "agents", "*.md")) + glob.glob(os.path.join(SKILL_DIR, "agents", "*.md"))
+        with open(os.path.join(SCRIPTS, "prepare-worktree.sh"), encoding="utf-8") as fh:
+            facts = fh.read().split('_bmad/custom/bmad-build-auto.toml" <<EOF', 1)[1].split("\nEOF\n", 1)[0]
+        hits = []
+        for path in prompts:
+            with open(path, encoding="utf-8") as fh:
+                hits += [f"{os.path.relpath(path, plugin)}:{i}" for i, line in enumerate(fh, 1) if self.STORY.search(line)]
+        hits += [f"prepare-worktree.sh facts: {m.group(0)}" for m in self.STORY.finditer(facts)]
+        self.assertEqual(hits, [])
+        with open(os.path.join(SKILL_DIR, "RATIONALE.md"), encoding="utf-8") as fh:
+            self.assertIn("sonar-zero-5", fh.read())
 
 
 class AfterTheRun(unittest.TestCase):

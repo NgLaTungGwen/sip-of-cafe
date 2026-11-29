@@ -391,8 +391,7 @@ For every unit, write:
   items, acceptance criteria), and `touches`: the source files they are in.
   **Keep a unit to at most 50 items, and give a file of more than 2500 lines
   its own unit** when it carries real work. One worker's coder cannot hold
-  more: in sonar-zero-5 a 64-finding unit with a 6500-line route file took
-  315 min and about 12 coder rounds, and held its whole wave.
+  more, and a larger unit holds up its whole wave.
 - its ACs: the ids of the acceptance criteria it delivers. Every AC should be
   delivered by some unit.
 - `depends on`: the units whose code it needs to build or test, each with the
@@ -533,20 +532,18 @@ the machine and 2 when more are, and fewer when the free RAM can't hold that
 many units; a larger group of independent units becomes several waves in a
 row. A worker and its up to four reviewers hold 5 of Claude Code's subagent
 slots at once (20 per session, or `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, and
-a lower limit lowers the cap); on 2026-10-26 runs of 12, 9 and 5 parallel workers at the
-same time got launches refused and stalled the build queue for hours. The
+a lower limit lowers the cap); past the limit launches are refused. The
 script prints the cap it used.
 
 A unit with `items` takes 40 min plus 2.2 min per item, plus 30 min per 1000
-lines of every file over 2500 lines it owns (sonar-zero-5: 21 findings took 85
-min, 46 took 140, 64 with a 6500-line file took 315). A unit without `items`
+lines of every file over 2500 lines it owns. A unit without `items`
 takes its size's minutes: S 50, M 100, L 160. Recorded runs correct every
 number from the first one on (three prior runs' worth of weight), first over
 all projects and then over this project's own, so give every unit `items` and
 `touches`. The script also prints a p80, from the measured spread of recorded
 units (1.6 times the estimate until there are five), and a **Critical path**:
 the least the run can take however many workers it has. Show the p80 with the
-estimate: sonar-zero-5 was estimated at 6 h and took 13.4 h. A **Straggler
+estimate, since long runs have taken twice their estimate. A **Straggler
 risk** line names a unit that would dominate the run. Every unit gets a budget,
 twice its estimate (at least 60 min over it), in the plan file under
 `unit_estimates`. The script writes the schedule back into the plan file and
@@ -654,9 +651,9 @@ adjust and cancel. Building directly means:
   planner on Opus, its coder on Haiku and its reviews on Sonnet, exactly as
   in a batch run. Never build or review a unit in this session, and never
   launch a subagent for one without a run agent type or a `model`: either
-  runs the whole build on this session's model (Opus 5.5 on 2026-11-26, the
-  bug this rule fixes). The guard (section 8, "Safety guard") denies such an
-  `Agent` call when its prompt names a batch worktree;
+  runs the whole build on this session's model. The guard (section 8,
+  "Safety guard") denies such an `Agent` call when its prompt names a batch
+  worktree;
 - after the last gate, verify `<iwt>` once, in the background, as
   `<skill>/references/synthesis.md` section 3 does, and check the intake's
   acceptance criteria and verification scenarios; then open one PR as its
@@ -934,8 +931,7 @@ unit's `risk` and `acs`), run `plan-waves.py` again, and build it in a later
 wave, with the finished unit's `intake.py unit` output plus the remaining
 items as its intent. Record it with `intake.py amend` (`--reason "straggler
 remainder"`). It is inside the scope the user approved; list it in the final
-message. sonar-zero-5 had nothing like this: its slowest
-unit ran 315 min and held its wave.
+message.
 
 **Turn budgets.** Each agent has a `maxTurns` budget in its agent file: worker
 300, Haiku coder 300, synthesis 400, about twice the longest run that

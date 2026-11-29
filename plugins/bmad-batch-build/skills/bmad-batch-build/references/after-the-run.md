@@ -27,9 +27,8 @@ run file.
 
 The code was reviewed on the integration branch before the PR opened
 (synthesis section 3d). Don't review it again unless the user asks for it, or
-a fix changes the code after that review. Then keep the review small. In
-review-workspace-pr-size, four rounds of per-PR reviews cost $100 of the
-run's $318:
+a fix changes the code after that review. Then keep the review small, since
+per-PR review rounds have cost a third of a run:
 
 - **Review one PR per agent,** each launched by you, the main session. Never
   have a lead reviewer start one reviewer per PR: both levels read the same

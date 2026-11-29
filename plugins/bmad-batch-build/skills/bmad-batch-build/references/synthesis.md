@@ -232,7 +232,7 @@ Tests alone are not enough. In this repo vitest can pass while typecheck fails.
 
 **Linux-only tests.** On a Windows host, tests guarded by
 `skipIf(process.platform === "win32")` never run here, so their failures first
-show on CI (sonar-zero-5: two verifier tests, one CI fix round). Once verify
+show on CI, a fix round late. Once verify
 is green, run them in a Linux container, one Bash call with `timeout: 600000`:
 
 ```bash
@@ -277,8 +277,8 @@ synthesis changes)` and go on. Otherwise launch one reviewer with `Agent`
 (`subagent_type: general-purpose`, `model: sonnet`, foreground), with this
 prompt. If the call answers "Async agent launched", don't end your turn: wait
 on its `bg.sh` done file as your agent file says, then read its completion
-notification; never write the section 6 reply while it runs
-(two synthesis agents ended without `RESULT:` that way in sonar-zero-5):
+notification; never write the section 6 reply while it runs, or you end
+without your `RESULT:` line:
 
 ```text
 Review the changes a merge agent made while combining independently built
@@ -369,8 +369,6 @@ Only when Final is `yes`, after 3c, and before any PR exists. This is the
 run's one code review on the review-pr scale. Run it here, on `<ibranch>`, so
 that a fix is made once, on one branch, before the cut. After the PRs open,
 nobody has to review each one again and push the fix up a stack.
-(review-workspace-pr-size reviewed its 23 PRs after they opened, in four
-rounds: $100 of its $318, and every fix had to be merged up the stack.)
 
 Review rounds: `<review rounds>`.
 
@@ -390,8 +388,7 @@ Review rounds: `<review rounds>`.
 3. **Review.** Launch one reviewer per group, all in one message (`Agent`,
    `subagent_type: general-purpose`, `model: sonnet`, `run_in_background:
    true`), then wait for every one as your agent file says. Don't group the
-   groups under a lead reviewer: in review-workspace-pr-size, group reviewers
-   started one reviewer per PR, and both levels read every diff. The
+   groups under a lead reviewer, or both levels read every diff. The
    prompt:
 
    ```text
@@ -451,7 +448,7 @@ Once every check is green and Final is `yes`:
 1. Open the PR with the PR tool from `<iwt>`: `az repos pr create` for `az`,
    `gh pr create` for `gh`. Don't use a `create-pr` skill: it stops for the
    user to confirm its dry run, and nobody can answer a subagent, so the run
-   would wait forever (fix-flaky-login-token). Push first with `git push -u origin HEAD`. With `none`, push the
+   would wait forever. Push first with `git push -u origin HEAD`. With `none`, push the
    branch when the repository has an origin remote (skip the push when it has
    none), don't try a CLI, and reply `PR: none (<branch> pushed; open the PR
    in the browser)` or `PR: none (local branch <branch>)`, with the

@@ -28,7 +28,7 @@ EDITS and ESCAPES. Your dispatch prompt (section 3c) says how.
 
 Never end your turn while an agent you launched (the fresh reviewer) is still
 running: you are a subagent, so ending your turn hands you back without your
-`RESULT:` line (sonar-zero-5: two synthesis replies like that). Before the
+`RESULT:` line. Before the
 Agent call run `bash <skill>/scripts/bg.sh expect <worktree> review-synth`,
 end the reviewer's prompt with `Your last step, after your report is written:
 run bash <skill>/scripts/bg.sh done <worktree> review-synth, then reply with
