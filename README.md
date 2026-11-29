@@ -885,6 +885,12 @@ Any other command goes through your normal permission rules.
 
 - Git, bash (Git Bash on Windows), Python 3 and `uv`. The guard hook runs
   through bash and uses `python3`, `python` or `py`, whichever works.
+- Linux, macOS or Windows. `setup.sh` prints a `MACHINE` line with what the
+  machine-wide queue can measure: memory and CPU stalls from
+  `/proc/pressure` on Linux, from `sysctl` (an approximation) on macOS, and
+  not at all on Windows, where only CPU slots and free RAM are checked. A
+  session with only PowerShell pipes each command to `scripts/ps-bash.sh` as
+  a here-string, so no command needs re-quoting.
 - BMAD: the first run installs `bmad-method` 6.12.0 into the project if it
   isn't there. An existing install is left alone. Set `BMAD_VERSION` to pin
   another release.

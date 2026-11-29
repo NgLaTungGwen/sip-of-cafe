@@ -85,12 +85,10 @@ straight to that step ("After the summary", section 9).
 
 **The commands in this skill are bash.** Run them with the Bash tool. When
 this session has no Bash tool, only PowerShell (Claude Code on Windows can be
-set up that way), run each one as `bash -c '<command>'` through PowerShell:
-inside PowerShell's single quotes `$(...)`, `&&`, pipes and double quotes
-reach bash unchanged; write a single quote inside the command as `''`. Never
-translate a command into PowerShell. Tell every worker and synthesis the
-same in its prompt: `No Bash tool: run every shell command as bash -c '<command>'
-through PowerShell.`
+set up that way), pipe each one unchanged, with no re-quoting, as a
+PowerShell here-string: a line `@'`, the command, a line `'@ | bash
+"<skill>/scripts/ps-bash.sh"`. Never translate a command into PowerShell, and
+tell every worker and synthesis the same in its prompt.
 
 Run `bash "<skill>/scripts/setup.sh" "<root>"` before anything else, as one
 Bash call with a 10-minute timeout. It resolves what the run needs and fixes
@@ -112,6 +110,8 @@ can go. Keep its lines:
   and was kept; pass that line on to the user.
 - `GUARD off (...)`: a copied install has no safety guard; put the line in
   the approval message as one line.
+- `MACHINE ...`: with `pressure none`, say in one line of the approval
+  message that heavy commands are admitted on CPU and free RAM only.
 - `FORK on (...)`: Claude Code's fork mode starts every subagent in the
   background. The run still works (workers and synthesis wait on `bg.sh`
   instead of ending their turn), but put the line's fix in the approval
@@ -419,10 +419,10 @@ order. CPU and RAM may still run high, and that is expected. The limits follow
 the machine: one slot per CPU (a test suite takes as many slots as its Vitest
 workers, a quarter of the CPUs, 3 on 12 CPUs), a free-RAM check against an
 estimate learned from earlier runs of the same kind of command, and a pause
-while the machine is already stalling on memory or CPU (`/proc/pressure`) or
-swapping. A command that waits past `BMAD_HEAVY_MAX_WAIT` starts anyway only
-if 512 MB is free; otherwise `heavy.sh` exits 75, "overloaded, try again", and
-you retry later. Each command runs in its own session, so a killed `heavy.sh`
+while the machine is already stalling on memory or CPU (`/proc/pressure`, or
+macOS's `sysctl` figures) or swapping. A command that waits past
+`BMAD_HEAVY_MAX_WAIT` starts anyway only if 512 MB is free; otherwise
+`heavy.sh` exits 75, "overloaded, try again", and you retry later. Each command runs in its own session, so a killed `heavy.sh`
 leaves no orphan: the next call ends it. `heavy.sh --status` shows what runs
 and waits.
 

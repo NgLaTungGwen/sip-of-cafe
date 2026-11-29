@@ -460,8 +460,9 @@ def check(event):
     tool, inp, cwd = event.get("tool_name"), event.get("tool_input") or {}, event.get("cwd") or os.getcwd()
     root = fallback_root(event) if kind == "fallback" else main_root(cwd)
     if tool in ("Bash", "PowerShell"):
-        # Through PowerShell the agents run bash -c '<command>' (SKILL.md); the
-        # rules read the inner command, and a plain PowerShell line the same way.
+        # Through PowerShell the agents pipe a here-string to ps-bash.sh, whose
+        # lines the rules read as they are (segments splits on newlines), or,
+        # in older prompts, run bash -c '<command>', whose inner command is read.
         cmd = inp.get("command") or ""
         m = re.match(r"^\s*bash(?:\.exe)?\s+-c\s+'(.*)'\s*$", cmd, re.S)
         cmd = m.group(1).replace("''", "'") if m else cmd

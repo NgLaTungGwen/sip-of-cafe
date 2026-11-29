@@ -501,6 +501,68 @@ class HeavyShell(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "a b|c|"))
         self.assertEqual(self.run_heavy("echo x | tr x y").stdout, "y\n")
 
+    def stub_machine(self, uname, sysctl=None, vm_stat=None, proc=None):
+        """heavy.sh on another OS: uname, sysctl and vm_stat stubs on PATH, and
+        BMAD_HEAVY_PROC at <proc>, an empty folder (no /proc) by default."""
+        stub = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stub, True)
+        tools = {"uname": f"echo {uname}"}
+        if sysctl is not None:
+            tools["sysctl"] = 'case "$2" in ' + " ".join(f"{k}) echo '{v}' ;;" for k, v in sysctl.items()) + " *) exit 1 ;; esac"
+        if vm_stat is not None:
+            tools["vm_stat"] = f"printf '{vm_stat}'"
+        for name, body in tools.items():
+            with open(os.path.join(stub, name), "w", newline="\n") as fh:
+                fh.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(os.path.join(stub, name), 0o755)
+        env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], BMAD_HEAVY_PROC=proc or tempfile.mkdtemp(),
+                   BMAD_RUNS_DIR=tempfile.mkdtemp(), BMAD_HEAVY_DIR=tempfile.mkdtemp())
+        bash = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+        return lambda *a: subprocess.run([bash, os.path.join(SCRIPTS, "heavy.sh"), *a], capture_output=True,
+                                         text=True, env=env).stdout
+
+    MAC = {"vm.loadavg": "{ 1000.00 1.00 1.00 }", "kern.memorystatus_vm_pressure_level": "4",
+           "vm.swapusage": "total = 2048.00M  used = 1536.00M  free = 512.00M  (encrypted)"}
+    VM_STAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nPages free:  1000.\\n"
+               "Pages active:  9.\\nPages inactive:  500.\\nPages speculative:  100.\\n")
+
+    def test_macos_pressure_comes_from_sysctl(self):
+        # /proc/pressure does not exist on macOS, so every stall read 0 there.
+        heavy = self.stub_machine("Darwin", self.MAC, self.VM_STAT)
+        self.assertIn("free RAM 25 MB (floor 2048), swap 75% used, stalls (sysctl): memory 100%, cpu 100%",
+                      heavy("--status"))
+        self.assertTrue(heavy("--machine").startswith("MACHINE macos: cpus "), heavy("--machine"))
+        self.assertIn(", pressure sysctl (memory level and load average, approximate), memory vm_stat, scopes none,",
+                      heavy("--machine"))
+        calm = dict(self.MAC, **{"vm.loadavg": "{ 0.50 1.00 1.00 }", "kern.memorystatus_vm_pressure_level": "1"})
+        self.assertIn("stalls (sysctl): memory 0%, cpu 0%", self.stub_machine("Darwin", calm, self.VM_STAT)("--status"))
+
+    def test_a_machine_with_no_pressure_source_says_so(self):
+        out = self.stub_machine("MINGW64_NT-10.0-19045")("--machine")
+        self.assertIn("MACHINE windows: cpus ", out)
+        self.assertIn("pressure none (stalls are not measured: only the CPU slots and free RAM are checked), "
+                      "memory none, scopes none", out)
+
+    def test_linux_reads_psi(self):
+        proc = tempfile.mkdtemp()
+        os.makedirs(os.path.join(proc, "pressure"))
+        for res, pct in (("memory", "33.10"), ("cpu", "7.00")):
+            with open(os.path.join(proc, "pressure", res), "w") as fh:
+                fh.write(f"some avg10={pct} avg60=0.00 avg300=0.00 total=1\n")
+        heavy = self.stub_machine("Linux", proc=proc)
+        self.assertIn("stalls (psi): memory 33%, cpu 7%", heavy("--status"))
+        self.assertIn("pressure psi, memory none", heavy("--machine"))
+
+    def test_ps_bash_runs_stdin_as_powershell_sends_it(self):
+        # A here-string from PowerShell can arrive with a byte order mark and
+        # \r\n line ends; quotes and $(...) reach bash unchanged.
+        bash = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+        cmd = "\ufeffecho \"it's $((1+2))\" | tr 3 4\r\nexit 5\r\n"
+        r = subprocess.run([bash, os.path.join(SCRIPTS, "ps-bash.sh")], input=cmd.encode("utf-8"), capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (5, b"it's 4\n"), r.stderr)
+        r = subprocess.run([bash, os.path.join(SCRIPTS, "ps-bash.sh")], input=b" \r\n", capture_output=True)
+        self.assertEqual((r.returncode, r.stderr), (2, b"ps-bash.sh: no command on stdin\n"))
+
     def test_vitest_minimum_not_above_maximum(self):
         out = self.run_heavy("echo $VITEST_MIN_THREADS $VITEST_MAX_THREADS $VITEST_MIN_FORKS $VITEST_MAX_FORKS").stdout
         lo_t, hi_t, lo_f, hi_f = map(int, out.split())
@@ -795,8 +857,8 @@ class PrepareWorktree(unittest.TestCase):
         wt, toml = self.pinned(with_api=False)
         self.assertIn("subagent_type: haiku-implementer`)", toml)  # unchanged without fallback
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(wt), ".bmad-fallback")))
-        # A Windows session with only PowerShell runs the bash commands through bash -c.
-        self.assertIn("run each one as bash -c '<command>' through PowerShell", toml)
+        # A Windows session with only PowerShell pipes the bash commands to ps-bash.sh.
+        self.assertIn("as a PowerShell verbatim here-string: a line @', the command, a line '@ | bash ", toml)
         self.tomllib_ok(toml)
 
     def tomllib_ok(self, toml):
@@ -1281,6 +1343,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(os.path.exists(os.path.join(root, ".claude", "agents", "bmad-batch-worker.md")), not plugin)
         self.assertIn("GUARD ok" if plugin else "GUARD off", out)
         self.assertIn("IGNORE added", out)
+        self.assertRegex(out, r"(?m)^MACHINE \S+: cpus \d+, pressure \S+")
         self.assertIn("BASE trunk", out)
         self.assertIn("REMOTE github", out)
         self.assertIn("TICKETS off (GitHub remote, but the gh CLI is missing or not signed in", out)
@@ -2583,6 +2646,16 @@ class Guard(unittest.TestCase):
         cmd = "bash -c 'cd " + self.wt + " && git push --force origin HEAD'"
         self.assertIsNotNone(self.hook("PowerShell", {"command": cmd}))
         self.assertIsNone(self.hook("PowerShell", {"command": "bash -c 'cd " + self.wt + " && git status'"}))
+
+    def test_a_here_string_for_ps_bash_is_read_line_by_line(self):
+        # SKILL.md's PowerShell form pipes the command to ps-bash.sh; the
+        # wrapper must not hide it from the guard.
+        def here(body):
+            return "@'\r\n" + body + "\r\n'@ | bash \"C:/skill dir/scripts/ps-bash.sh\""
+        for body in ("cd " + self.wt + " && git push --force origin HEAD", "gh pr merge 12 --squash",
+                     "cd " + self.wt + "\r\ngit push origin HEAD:main"):
+            self.assertIsNotNone(self.hook("PowerShell", {"command": here(body)}), body)
+        self.assertIsNone(self.hook("PowerShell", {"command": here("cd " + self.wt + " && echo \"it's\" && git status")}))
 
     def test_the_planner_is_guarded_like_a_worker(self):
         planner = "bmad-batch-build:bmad-batch-planner"
