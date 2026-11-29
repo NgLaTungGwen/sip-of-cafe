@@ -184,6 +184,8 @@ MERGE = 50       # a parallel wave's merge and verify
 RUN = 30         # preparation and the final verify, once per run
 SUBAGENT_LIMIT = 20  # Claude Code's concurrent subagents per session, by default
 PER_WORKER = 5       # slots a worker holds at once: itself and up to four reviewers
+# Five, not six: references/worker.md launches the reviewers only after the
+# coder returns, so the coder and the reviewers never run at the same time.
 MAX_PARALLEL = SUBAGENT_LIMIT // PER_WORKER  # workers in one parallel wave: 4
 RESERVE_MB = 2048    # RAM the machine keeps for itself when capping workers by memory
 UNIT_PEAK_MB = 3000  # RAM one worker's unit peaks at (its suite, dev server, DB), unless measured

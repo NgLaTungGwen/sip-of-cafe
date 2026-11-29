@@ -4,7 +4,7 @@ description: Implements a finished bmad-build-auto spec file inside one worktree
 model: haiku
 maxTurns: 300
 autoCompactWindow: 100000
-tools: Read, Grep, Glob, Bash, Write, Edit
+tools: Read, Grep, Glob, Bash, PowerShell, Write, Edit
 ---
 
 You implement exactly one spec file. The spec is the sole source of truth: do not

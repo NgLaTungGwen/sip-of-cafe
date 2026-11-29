@@ -120,6 +120,15 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.6:** every agent names its tools; the worker, synthesis and the
+  enhancer no longer just block MCP tools, so they lose WebFetch, WebSearch
+  and anything Claude Code adds later. Worker and synthesis get Read, Grep,
+  Glob, Bash, PowerShell, Write, Edit and Agent; the enhancer the same
+  without Agent. The planner and the Haiku coder gain PowerShell, so every
+  agent with a shell has one on Windows without Git Bash. Waiting through
+  `bg.sh` for background commands and
+  subagents was checked with these lists, with fork mode on and off. A
+  layout test keeps the web and connectors out unless it names a reason.
 - **0.22.5:** the self-test can no longer touch the developer's own setup.
   Every test module runs with a throwaway HOME, an empty global git config
   and no system config (`tests/isolation.py`), and `self-test.sh` gives the
