@@ -2854,6 +2854,10 @@ class Guard(unittest.TestCase):
         self.assertIsNotNone(self.bash(f"bash /x/.claude/backups/bmad-batch-build-20261025-v070/skill/scripts/bg.sh wait . v"))
         self.assertIsNone(self.bash(f"bash {same}/scripts/heavy.sh 'npm test'"))
         self.assertIsNone(self.bash(f"bash '{SCRIPTS}/heavy.sh' 'npm test'"))
+        # The 0.22.6 smoke run: a worker set its own bg.sh in a variable and
+        # was refused it as "another copy, version unknown".
+        self.assertIsNone(self.bash(f"B={SCRIPTS}/bg.sh; bash \"$B\" wait . v"))
+        self.assertIsNotNone(self.bash(f"B={old}/scripts/bg.sh; bash \"$B\" wait . v"))
         # The enhancer self-tests its draft, whose VERSION may differ from the
         # loaded plugin's, and the source worktrees live under the store's src/.
         self.assertIsNone(self.bash(f"bash {old}/scripts/self-test.sh", agent="bmad-batch-build:bmad-batch-enhancer"))
