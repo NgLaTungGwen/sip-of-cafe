@@ -951,15 +951,22 @@ After the last wave, run the final synthesis (`<final>` = `yes`), which opens
 the PR.
 
 **Stragglers.** Every unit has a budget in the plan file (`unit_estimates`). Write
-the UTC time each worker is sent into the run file. A wave's `Agent` calls return
-together, so the orchestrator cannot look in on a parallel wave; there the
-worker's own rule applies (`references/worker.md`: past its budget it starts no
-new fix round and lists what is left under `REMAINING:`). In a lane, and
-whenever you resume a handed-back worker, run
+the UTC time each worker is sent into the run file. Every worker writes
+heartbeats beside the plan file (its `Plan:` line). With fork mode on, your
+`Agent` calls return at once, so watch the running wave: start one Bash call
+with `run_in_background: true`:
+`python "<skill>/scripts/straggler.py" watch "<runs>/<slug>-plan.json"`.
+It returns within 20 min, at the first new Slow, Straggler or Silent line or
+when the wave is done; act on its lines and start it again while units still
+run. With fork mode off, a wave's `Agent` calls block you until they all
+return, so the worker's own rule applies (`references/worker.md`: past its
+budget it starts no new fix round and lists what is left under
+`REMAINING:`); there, in a lane, and whenever you resume a handed-back worker, run
 `python "<skill>/scripts/straggler.py" "<runs>/<slug>-plan.json" <unit>=<minutes
 since it was sent>`. A **Slow** line is only a note in the run file; a cold
-project's units (`cut: false`) only ever get Slow lines. After a
-**Straggler** line (exit 1), tell that worker with `SendMessage`: "Budget
+project's units (`cut: false`) only ever get Slow lines. A **Silent** line
+(no heartbeat for an hour) means look at that worktree's `bg.sh` logs before
+deciding anything. After a **Straggler** line (exit 1), tell that worker with `SendMessage`: "Budget
 reached: finish the round you are in, start no other, and reply with what is
 left under REMAINING." A reply whose `REMAINING:` is not `none` is not a failed
 unit: gate it as usual, then add the remaining items to the plan file as a new

@@ -2,7 +2,10 @@
 straggler.py act on it. Run by scripts/self-test.sh. Every recorded run is a
 synthetic runs.jsonl or events.jsonl in a temporary BMAD_RUNS_DIR.
 """
+import contextlib
+import datetime as dt
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -508,6 +511,113 @@ class DriftAndGate(unittest.TestCase):
         self.assertIn("new: estimate 0.11, baseline 0.00 over 1 unit(s); needs 5 units", text)
         only = "\n".join(waves.accuracy("bad", rows=rows))
         self.assertNotIn("good:", only)
+
+
+T0 = dt.datetime(2026, 11, 29, 8, 0, tzinfo=dt.timezone.utc)
+
+
+class Heartbeat(unittest.TestCase):
+    """Handoff 1 #8: the orchestrator can see a parallel wave while it runs."""
+
+    def plan(self, cut=True):
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "demo-plan.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"unit_estimates": {"1": {"p50": 100, "p80": 160, "budget": 250, "cut": cut},
+                                          "2": {"p50": 100, "p80": 160, "budget": 250, "cut": cut}}}, f)
+        return path
+
+    def beat(self, path, unit, step, minutes):
+        straggler.append(path, unit, step, T0 + dt.timedelta(minutes=minutes))
+
+    def watch(self, path, at, limit=straggler.WATCH_MIN):
+        clock = [T0 + dt.timedelta(minutes=at)]
+
+        def sleep(sec):
+            clock[0] += dt.timedelta(seconds=sec)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = straggler.watch(path, limit, clock=lambda: clock[0], sleep=sleep)
+        return code, out.getvalue()
+
+    def test_a_worker_beats_into_the_run_folder(self):
+        path = self.plan()
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "straggler.py"), "beat", path, "2", "round-1"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0)
+        with open(os.path.join(os.path.dirname(path), "demo-heartbeat.jsonl"), encoding="utf-8") as f:
+            line = json.loads(f.read())
+        self.assertEqual((line["unit"], line["step"]), (2, "round-1"))
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "straggler.py"), "beat", "/no/such/dir/x-plan.json",
+                            "1", "start"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0)                      # never fails the worker
+        self.assertIn("could not read its input", r.stdout)
+
+    def test_the_watch_reports_each_level_once(self):
+        path = self.plan()
+        self.beat(path, 1, "start", 0)
+        self.beat(path, 2, "start", 0)
+        self.beat(path, 1, "round-3", 240)
+        self.beat(path, 2, "done", 120)
+        code, out = self.watch(path, at=245)
+        self.assertEqual((code, out.split(":")[0]), (0, "Slow"))    # past its p80 first
+        self.assertNotIn("unit 2", out)                           # done
+        code, out = self.watch(path, at=246)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("Straggler: unit 1 has run 251 min", out)   # the first poll past its budget of 250
+        code, out = self.watch(path, at=260, limit=5)
+        self.assertEqual(code, 0)
+        self.assertIn("Still running: unit 1 (265 min)", out)     # not reported again
+
+    def test_a_cold_unit_is_only_slow(self):
+        path = self.plan(cut=False)
+        self.beat(path, 1, "start", 0)
+        self.beat(path, 1, "round-9", 290)
+        code, out = self.watch(path, at=300)
+        self.assertEqual(code, 0)
+        self.assertIn("not cut", out)
+
+    def test_a_silent_unit_and_a_restarted_one(self):
+        path = self.plan()
+        self.beat(path, 1, "start", 0)
+        self.beat(path, 2, "start", 0)
+        self.beat(path, 2, "done", 30)
+        self.beat(path, 2, "start", 50)                            # fixed in place: a new start
+        self.beat(path, 2, "round-1", 100)
+        code, out = self.watch(path, at=100)
+        self.assertIn("Silent: unit 1 has written no heartbeat for 100 min", out)
+        self.assertNotIn("unit 2", out)                           # 50 min since its new start
+        state = straggler.units_of(straggler.read_beats(path))
+        self.assertEqual(state[2]["start"], T0 + dt.timedelta(minutes=50))
+
+    def test_the_watch_ends_with_the_wave_or_its_time(self):
+        path = self.plan()
+        code, out = self.watch(path, at=0, limit=3)
+        self.assertIn("no heartbeat yet", out)
+        self.beat(path, 1, "start", 0)
+        self.beat(path, 1, "done", 50)
+        code, out = self.watch(path, at=60)
+        self.assertEqual(code, 0)
+        self.assertIn("Wave done", out)
+
+    def test_the_worker_beats_and_the_orchestrator_watches(self):
+        skill = os.path.dirname(SCRIPTS)
+        worker = open(os.path.join(skill, "references", "worker.md"), encoding="utf-8").read()
+        for line in ("Plan: <plan>", 'straggler.py" beat "<plan>" <n> start', "`planned`", "`round-<k>`", "`done`",
+                     "`<budget>` is\n  `none`"):
+            self.assertIn(line, worker)
+        skill_md = open(os.path.join(skill, "SKILL.md"), encoding="utf-8").read()
+        for line in ('straggler.py" watch "<runs>/<slug>-plan.json"', "run_in_background: true",
+                     'plan-waves.py" --recalibrate "<runs>/<slug>-plan.json" <next wave>'):
+            self.assertIn(line, skill_md)
+
+    def test_bad_heartbeat_lines_are_skipped(self):
+        path = self.plan()
+        with open(straggler.heartbeat_path(path), "w", encoding="utf-8") as f:
+            f.write('{"unit": 1, "step": "start", "t": "2026-11-29T08:00:00"}\n'   # no time zone
+                    'not json\n5\n{"unit": "x", "step": "s", "t": "2026-11-29T08:00:00+00:00"}\n')
+        self.assertEqual(straggler.read_beats(path), [])
 
 
 class OldRows(unittest.TestCase):

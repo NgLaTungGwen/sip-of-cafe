@@ -76,6 +76,9 @@ code itself is written by the `<agents>haiku-implementer` agent that the worktre
 - `<planner>`: the unit's `planner` under `unit_estimates` in the plan file
   (`opus`, or `sonnet` for an S, low-risk unit when the profile sets
   `sonnet_planner`); `opus` when the plan file has none
+- `<plan>`: `<runs>/<slug>-plan.json`, the plan file; the worker's heartbeats
+  go beside it (`scripts/straggler.py beat`), so the orchestrator can watch a
+  wave that runs in the background
 - `<intake>`: `<runs>/<slug>-intake.md`, the frozen intake, and `<risk>` the
   unit's `risk` there (low, med or high). `<iface>` is
   `<runs>/<slug>-interface-changes.md`, which may not exist yet. A run without
@@ -98,7 +101,11 @@ Planner: <planner>
 Risk: <risk>   (the review layers' `Run only when` lines read this, and Size: when there is no Risk:)
 Intake: <intake>
 Interface changes: <iface>
+Plan: <plan>
 Budget: <budget> (about <estimate> min expected). Run `date +%s` first and keep the number.
+Heartbeat: in that same first Bash call, run `python "<skill>/scripts/straggler.py" beat "<plan>" <n> start`.
+The same command with the step `planned` when the planner returns, `round-<k>` before each implementation
+round (the first one included), and `done` as your last command before you reply. It never fails.
 
 Project root: <wt>   (a git worktree on branch <branch>, which you create in step 0)
 Work only inside <wt>. Never read, edit or run anything elsewhere in <root> (the main checkout) or in another worktree.
