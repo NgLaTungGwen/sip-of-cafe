@@ -16,6 +16,13 @@
 # zero findings; the template's HTML comment alone does not count). A worker
 # that coded first and wrote the spec afterwards produces exactly that shape.
 #
+# Then gate_quality.py checks the quality of what the unit did, where the data
+# exists: every triage finding has a disposition, every AC of the unit (with
+# --intake and --unit) is named by a test the unit changed, unless the worktree
+# was prepared for a project that runs no tests (TESTS='0' in its scripts.env),
+# and the changed lines are covered when a fresh lcov file exists. Its
+# docstring has the rules.
+#
 # --bug (a unit whose intent says `Kind: bug`): the spec's `## Reproduction`
 # must hold a `RED:` line (the reproduction failing before the fix) and a
 # `GREEN:` line (passing after it).
@@ -50,6 +57,7 @@ set -- "${args[@]}"
 wt=$1 branch=$2 spec=$3
 . "$(dirname "${BASH_SOURCE[0]}")/lib-profile.sh"
 base=${4:-$(base_ref "$wt")}
+gitdir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)
 reasons=()
 
 if [ ! -f "$spec" ]; then
@@ -77,11 +85,26 @@ else
     printf '%s\n' "$repro" | grep -qE '^[-* ]*RED:' || reasons+=("bug unit with no RED: line under ## Reproduction")
     printf '%s\n' "$repro" | grep -qE '^[-* ]*GREEN:' || reasons+=("bug unit with no GREEN: line under ## Reproduction")
   fi
+  quality=("$wt" "$branch" "$base" "$spec")
+  [ -n "$intake" ] && [ -f "$intake" ] && [ -n "$unit" ] && quality+=(--intake "$intake" --unit "$unit")
+  grep -qx "TESTS='0'" "$gitdir/bmad/scripts.env" 2>/dev/null && quality+=(--no-tests)
+  if [ -z "$PROFILE_PY" ]; then
+    reasons+=("no Python 3 to run gate_quality.py: install Python 3")
+  else
+    # pipefail (above): rc is gate_quality.py's own exit code.
+    out=$("$PROFILE_PY" "$(dirname "${BASH_SOURCE[0]}")/gate_quality.py" "${quality[@]}" 2>&1 | tr -d '\r')
+    rc=$?
+    if [ "$rc" = 1 ]; then
+      while IFS= read -r line; do [ -n "$line" ] && reasons+=("$line"); done <<< "$out"
+    elif [ "$rc" != 0 ]; then
+      reasons+=("quality checks could not run (rc $rc): $(printf '%s\n' "$out" | tail -1)")
+    fi
+  fi
 fi
 
 if profile_get "$wt" app.start > /dev/null; then
   name="app-$(basename "$spec" .md)"
-  dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/bmad"
+  dir="$gitdir/bmad"
   if [ ! -f "$dir/$name.rc" ]; then
     reasons+=("no app check ($name)")
   elif [ "$(cat "$dir/$name.rc")" != 0 ]; then

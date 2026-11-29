@@ -968,7 +968,10 @@ call carries the interface check:
 `--intake "<intake>" --unit <n> --iface-file "<iface>" --reply-interfaces "<INTERFACES>"`,
 with `<INTERFACES>` the value of the `INTERFACES:` line of that worker's
 reply, word for word (`none` when it says none). A unit that changed a pinned
-interface without an approved `intake.py iface add` entry for it fails here.
+interface without an approved `intake.py iface add` entry for it fails here,
+as does one with an AC that no changed test names, a triage finding without a
+disposition or too little coverage of its changed lines
+(`scripts/gate_quality.py`).
 
 - **Every unit is ready:** continue (the next unit in a lane wave, or the
   wave's synthesis or the next wave).
@@ -981,9 +984,10 @@ interface without an approved `intake.py iface add` entry for it fails here.
     at most twice. If it is still not ready, leave it out: its task stays open
     and out of the PR.
   - **Merge unverified**: when the unit failed only on workflow traces (no
-    baseline, no intent contract, no review pass), keep its code and mark it
-    unreviewed; when it failed only on the reproduction or the app check,
-    keep it and mark it unverified. Otherwise (no commits, a dirty tree, the
+    baseline, no intent contract, no review pass, a triage disposition), keep
+    its code and mark it unreviewed; when it failed only on the reproduction,
+    the app check, an acceptance test or coverage, keep it and mark it
+    unverified. Otherwise (no commits, a dirty tree, the
     wrong branch, a blocked reply) treat it as the first policy.
   - **Ask me**: show in your message which units failed and why, with the
     spec paths. Then ask one question per unit, up to four (beyond that, one

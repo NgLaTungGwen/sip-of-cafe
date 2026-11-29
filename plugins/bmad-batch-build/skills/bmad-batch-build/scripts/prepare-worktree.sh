@@ -293,9 +293,13 @@ else
   suite_fact="This project has no full test suite to run (its project profile lists none, for example because AGENTS.md forbids running tests): skip the full-suite step. A workflow step that asks for a passing test per row, such as the Matrix Test Audit, is met by tracing each row to the code that satisfies it, and the spec says so."
 fi
 # Without a suite and without a targeted test command the project runs no tests.
+# The gate reads TESTS='0' and then maps no acceptance criterion to a test.
+ac_fact=""
 if [ -z "$suite_cmd" ] && [ -z "$t_test" ]; then
   t_clause="This project runs no tests (see AGENTS.md); run"
+  echo "TESTS='0'" >> "$scripts_env"
 else
+  [ -z "$intake" ] || ac_fact="  \"Every acceptance criterion of this unit gets a test that this unit adds or changes. List them in the spec under \`## Acceptance Tests\`, one line per AC: \`- AC-<n>: <test file> <test name>\`, or put the AC id in the test's name. The gate rejects a unit with an AC that no changed test names.\","
   t_run=${t_test:-"the project test command, limited to those files"}
   t_clause="Run the test files you added or changed, with a compact reporter (\`cd $checks && $t_run\`), and"
 fi
@@ -334,8 +338,9 @@ persistent_facts = [
   "Testing has one owner per check. The implementation subagent runs the targeted test files and the typecheck of each workspace it touched, after its first pass and after every review fix, and reports the results. You do not re-run them: if it reports one it could not get green, send that back to it. $suite_fact Synthesis builds, so skip the build unless the intent, the spec's Verification or AGENTS.md requires one; then run it once, after the implementation subagent returns, through the queue: \`bash $heavy 'cd $wt && <the project build command>'\`.",
   "When the intent starts with \`Kind: bug\`, reproduce the bug before fixing it. The plan's first task is a test that shows the bug; the implementation subagent runs it before the fix, where it must fail, and after, where it must pass, and reports both result lines. Keep a test for each item of the intent's Unchanged behaviour list too. Record the reproduction in the spec under \`## Reproduction\`, one line each: \`RED: <command> -> <the failing line>\` and \`GREEN: <command> -> <the passing line>\`. In a project that runs no tests, reproduce it through the app check when there is one, otherwise write \`RED: traced: <file:line and why it fails>\` and \`GREEN: traced: <what the fix changes there>\`. The gate rejects a bug unit without both lines.",
   "Review is sized by risk. This replaces step-04's rule that all review subagents run at the same model capability as the current session: launch every review layer (Blind Hunter, Edge Case Hunter, Verification Gap Reviewer, Intent Alignment Auditor) with \`model: sonnet\` in its Agent call; only the plan needs the session model. Each layer's 'Run only when' line reads the \`Risk:\` line of your worker prompt (low, med or high) and, when there is none, its \`Size:\` line (S, M or L; with neither, run every layer), and the diff: count its changed lines, insertions plus deletions, with \`git -C $wt diff --shortstat <baseline_revision>\`. The Edge Case Hunter and the Verification Gap Reviewer always run. Announce each skipped layer with the reason.",
-  "Every finding row you write in the spec's Review Triage Log carries the tag of the layer that raised it, right after its verdict and route, as in: - \`[medium]\` \`patch\` [edge-case] <finding> — <evidence>. The tags are [blind-hunter], [edge-case], [verification-gap] and [intent-alignment]; a finding two layers raised carries both tags. A row without a tag cannot be traced to the layer that found it.",
+  "Every finding row you write in the spec's Review Triage Log carries the tag of the layer that raised it, right after its verdict and route, as in: - \`[medium]\` \`patch\` [edge-case] <finding> — <evidence>. The tags are [blind-hunter], [edge-case], [verification-gap] and [intent-alignment]; a finding two layers raised carries both tags. A row without a tag cannot be traced to the layer that found it. The gate checks every row's disposition: a \`reject\` row says why after the dash, and a \`defer\` row goes into the spec's \`deferred:\` list (as step 04 says) or names its ticket (#<id>).",
 $intake_fact
+$ac_fact
 $app_fact
   "file:AGENTS.md",
 ]

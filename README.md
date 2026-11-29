@@ -842,8 +842,11 @@ Any other command goes through your normal permission rules.
 ### What each run records
 
 - **Gate:** `check-unit.sh` rejects a unit whose spec shows the workflow
-  didn't run: no baseline revision, no intent contract, or no review pass.
-  You then choose to re-dispatch it, merge it marked unreviewed, or leave it
+  didn't run: no baseline revision (or one that is no commit on the branch),
+  no intent contract, or no review pass. `gate_quality.py` then checks the
+  work itself where the data exists: every triage finding has a disposition,
+  every AC of the unit is named by a test the unit changed, and a fresh lcov
+  covers at least 80% of the changed lines. You then choose to re-dispatch it, merge it marked unreviewed, or leave it
   out.
 - **Preflight:** before anything is created, `check-test-env.sh` runs one
   trivial test through the queue. A broken test setup stops the run in

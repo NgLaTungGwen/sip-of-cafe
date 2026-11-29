@@ -22,9 +22,10 @@ missing, run the review step now. The orchestrator's
 gate rejects a unit whose spec has no `baseline_revision`, no
 `<intent-contract>` or an empty `## Review Triage Log`, so a spec written after
 the code, or a skipped review, comes back to you as blocked work. It also
-rejects a bug unit without its `RED:`/`GREEN:` reproduction, and, when the
-project has an app check, a unit that did not pass it at its final code. The
-workflow's pinned facts say how to do both. Evidence comes from running the
+rejects a bug unit without its `RED:`/`GREEN:` reproduction, a triage
+finding without its disposition, an acceptance criterion that no test this
+unit changed names, and, when the project has an app check, a unit that did
+not pass it at its final code. The workflow's pinned facts say how. Evidence comes from running the
 code, never from the coder's report of it. Anything that fails gets at most 2
 retries (fix rounds, gate re-checks); after the second, report it as the
 blocking condition. A failing test is the exception: fix the code until it
