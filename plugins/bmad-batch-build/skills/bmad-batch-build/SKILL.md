@@ -560,27 +560,32 @@ waves, and picks the mode:
 No parallel wave has more than 4 workers, 3 when one other run is active on
 the machine and 2 when more are, and fewer when the free RAM can't hold that
 many units; a larger group of independent units becomes several waves in a
-row. A worker and its up to four reviewers hold 5 of Claude Code's subagent
-slots at once (20 per session, or `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, and
-a lower limit lowers the cap); past the limit launches are refused. The
-script prints the cap it used.
+row. A worker and its up to four reviewers hold 5 of Claude Code's 20
+subagent slots (a lower `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` lowers the cap);
+past the limit launches are refused. The script prints the cap it used.
 
-A unit with `items` takes 40 min plus 2.2 min per item, plus 30 min per 1000
-lines of every file over 2500 lines it owns. A unit without `items`
-takes its size's minutes: S 50, M 100, L 160. Recorded runs correct every
-number from the first one on (three prior runs' worth of weight), first over
-all projects and then over this project's own, so give every unit `items` and
-`touches`. The script also prints a p80, from the measured spread of recorded
-units (1.6 times the estimate until there are five), and a **Critical path**:
-the least the run can take however many workers it has. Show the p80 with the
-estimate, since long runs have taken twice their estimate. A **Straggler
-risk** line names a unit that would dominate the run. Every unit gets a budget,
-twice its estimate (at least 60 min over it), in the plan file under
-`unit_estimates`. The script writes the schedule back into the plan file and
-prints the **Mode** line for the approval table. Recording the run later keeps
-each unit's measured time, items and the estimate, so the estimates calibrate
-themselves, and `python "<skill>/scripts/plan-waves.py" --accuracy` says how far
-off they were.
+Give every unit `items`, `touches` and its `kind` line: the estimate is
+built from them. Each project has its own model (`scripts/estimate.py`): a
+fixed cost per unit, measured from the repository's installs and suites, plus
+minutes per item of the unit's kind; sizes S 50, M 100, L 160 without items.
+Only this project's recorded units train it; projects with the same profile
+stack give at most a weak prior. The **Mode** line names the estimate's state:
+
+- **cold** (under 3 units measured here): p80 2.5x, the mode compares p80s,
+  and budgets are notes only (`cut: false`): no estimate stops a unit.
+- **warming:** budgets 1.25x wider; cuts only while the estimates don't lose
+  to the project's median (`--accuracy`).
+- **calibrated** (over 10 units and beating that median): full budgets, and
+  the mode margin scales with the measured spread.
+
+Show the p80 and the state with the estimate. The script also prints a
+**Critical path** (the least the run can take), a **Straggler risk** line for
+a unit that would dominate the run, and each unit's budget in the plan file
+under `unit_estimates`. It writes the schedule back into the plan file and
+prints the **Mode** line for the approval table. Recording the run keeps each
+unit's minutes, kind, phases and estimate, so the model calibrates itself;
+`python "<skill>/scripts/plan-waves.py" --accuracy` says how far off it was.
+Why these numbers: `<skill>/RATIONALE.md`.
 
 A worked example: units 1 (chart kit) and 2 (contract fields) are
 independent, and units 3, 4 and 5 import both. That makes two parallel waves,

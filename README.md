@@ -752,9 +752,15 @@ run as a lane; anything else becomes waves. For example, a chart kit and new
 contract fields that three other units import make two parallel waves,
 {1, 2} then {3, 4, 5}: about 450 minutes, against 670 as a lane.
 
-The approval table shows each estimate. Unit times calibrate from your recorded
-runs once a size has five measurements; until then they're S 50, M 100,
-L 160 minutes.
+The approval table shows each estimate and how far it can be trusted. Each
+project learns its own unit times: a fixed cost measured from its installs and
+test runs, plus minutes per item of each kind (finding, AC, bug, refactor).
+Other projects count only when they use the same stack, and then only a
+little. A new project starts **cold**: wide estimates, and nothing is ever
+stopped for running over one. Budgets start to bite once its estimates are
+measured and beat a plain median. Estimates are refreshed before each wave
+from the units that finished, and you can see a parallel wave's progress
+while it runs.
 
 No parallel wave has more than 4 workers: 3 when one other run is active on
 the machine, and 2 when more are. A larger group of independent units becomes

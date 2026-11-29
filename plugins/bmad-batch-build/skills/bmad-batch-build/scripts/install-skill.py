@@ -36,7 +36,7 @@ import subprocess
 import sys
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PARTS = ("SKILL.md", "VERSION", "references", "scripts", "agents", "tests")
+PARTS = ("SKILL.md", "VERSION", "RATIONALE.md", "references", "scripts", "agents", "tests")
 
 
 def store():
