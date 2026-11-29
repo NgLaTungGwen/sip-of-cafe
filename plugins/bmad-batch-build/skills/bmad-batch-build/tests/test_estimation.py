@@ -241,7 +241,7 @@ class ItemKinds(unittest.TestCase):
         self.assertEqual(saved["unit_estimates"]["1"]["p50"], round(est.BASE_ITEMS + 4 * est.KIND_RATE["ac"]))
         self.assertEqual(sum(line.startswith("Mode: ") for line in out.splitlines()), 1)
 
-    def test_cost_report_keeps_each_units_kind(self):
+    def test_cost_report_keeps_each_units_kind_and_phases(self):
         cost = load("cost_report_kind", "cost-report.py")
         run_dir = load("run_dir_kind", "run_dir.py")
         store = tempfile.mkdtemp()
@@ -250,9 +250,9 @@ class ItemKinds(unittest.TestCase):
             folder = run_dir.run_dir(root, "s1", create=True)
             with open(os.path.join(folder, "s1-plan.json"), "w", encoding="utf-8") as f:
                 json.dump({"units": [unit(1, items=3, kind="bug"), unit(2)]}, f)
-            got = cost.unit_minutes({"worker_spans": [{"unit": 1, "start": "a", "min": 90},
-                                                      {"unit": 2, "start": "b", "min": 40}]}, "s1", root)
-        self.assertEqual(got, [{"id": 1, "size": "M", "min": 90, "items": 3, "kind": "bug"},
+            got = cost.unit_minutes({"worker_spans": [{"unit": 1, "start": "a", "min": 90, "phases": {"plan": 20}},
+                                                      {"unit": 2, "start": "b", "min": 40, "phases": {}}]}, "s1", root)
+        self.assertEqual(got, [{"id": 1, "size": "M", "min": 90, "items": 3, "kind": "bug", "phases": {"plan": 20}},
                                {"id": 2, "size": "M", "min": 40}])
 
 
@@ -393,6 +393,67 @@ class SimilarProjects(unittest.TestCase):
             self.assertEqual(est.stacks(), {"c": None})
             est.save_model("we/ird:name", {"stack": None})
             self.assertEqual(est.load_model("we/ird:name")["project"], "we/ird:name")
+
+
+def recalibrate(store, path, *args):
+    return subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), "--recalibrate", path, *args],
+                          capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, BMAD_RUNS_DIR=store))
+
+
+class WithinARun(unittest.TestCase):
+    def planned(self):
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "app")
+        os.makedirs(root)
+        units = [unit(i, items=5, kind="ac") for i in (1, 2, 3)] + [unit(4, deps=[1, 2, 3], items=5, kind="ac")]
+        _, saved, path = plan_script(store, root, units)
+        return store, path, saved
+
+    def test_finished_units_re_estimate_the_later_waves_only(self):
+        store, path, before = self.planned()
+        self.assertEqual([w["units"] for w in before["waves"]], [[1, 2, 3], [4]])
+        r = recalibrate(store, path, "2", "1=135", "2=135", "3=135")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Recalibrated: warming estimate, 3 unit(s) of app measured (3 in this run)", r.stdout)
+        after = json.load(open(path, encoding="utf-8"))
+        self.assertEqual(after["measured"], {"1": 135.0, "2": 135.0, "3": 135.0})
+        for k in "123":
+            self.assertEqual(after["unit_estimates"][k], before["unit_estimates"][k])   # already run: kept
+        e4 = after["unit_estimates"]["4"]
+        self.assertGreater(e4["p50"], before["unit_estimates"]["4"]["p50"])            # learned: slower
+        self.assertIs(e4["cut"], True)                                                 # no longer cold
+        self.assertEqual(e4["planner"], before["unit_estimates"]["4"]["planner"])
+        self.assertEqual((after["waves"], after["mode"]), (before["waves"], before["mode"]))
+        self.assertEqual(after["confidence"]["state"], "warming")
+
+    def test_measurements_add_up_across_waves_and_are_not_counted_twice(self):
+        store, path, _ = self.planned()
+        recalibrate(store, path, "2", "1=135")
+        r = recalibrate(store, path, "2", "1=135", "2=135")
+        self.assertIn("2 unit(s) of app measured (2 in this run)", r.stdout)
+        self.assertIn("cold estimate", r.stdout)                                       # two are not enough
+
+    def test_bad_input_changes_nothing(self):
+        store, path, before = self.planned()
+        for args in (["2", "9=100"], ["3", "1=100"], ["0"], ["2", "1=0"], ["2", "1=soon"], ["x"], []):
+            r = recalibrate(store, path, *args)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertEqual(json.load(open(path, encoding="utf-8")), before, args)
+
+    def test_cost_report_splits_a_units_minutes_by_phase(self):
+        cost = load("cost_report_phase", "cost-report.py")
+
+        def agent(i, meta, start, end, text="go"):
+            lines = [{"timestamp": f"2026-11-01T{start}:00Z", "message": {"content": text}},
+                     {"timestamp": f"2026-11-01T{end}:00Z"}]
+            return f"log{i}", (dict(meta, toolUseId=f"t{i}", spawnDepth=2), lines)
+        worker = [{"message": {"content": [{"type": "tool_use", "id": f"t{i}", "name": "Agent", "input": {}}
+                                           for i in range(1, 5)]}}]
+        subs = dict([agent(1, {"agentType": "bmad-batch-planner"}, "10:00", "10:20"),
+                     agent(2, {"agentType": "haiku-implementer"}, "10:25", "11:05"),
+                     agent(3, {}, "11:10", "11:30"), agent(4, {}, "11:20", "11:40"),   # two reviewers overlap
+                     agent(5, {"agentType": "haiku-implementer"}, "12:00", "13:00")])  # another worker's coder
+        self.assertEqual(cost.phase_minutes(worker, subs), {"code": 40, "plan": 20, "review": 30})
 
 
 class OldRows(unittest.TestCase):

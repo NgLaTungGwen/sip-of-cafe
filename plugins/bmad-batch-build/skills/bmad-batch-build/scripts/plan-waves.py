@@ -3,6 +3,7 @@
 usage: python plan-waves.py <plan.json> [--busy] [--max-parallel N] [--no-tests]
                             [--root <repo>] [--project <name>] [--long <min>]
        python plan-waves.py --accuracy [--project <name>]
+       python plan-waves.py --recalibrate <plan.json> <next wave> [<unit>=<minutes> ...]
 
 plan.json is written by the orchestrator at the split, next to the run file
 (<slug>-plan.json in the run folder, run_dir.py):
@@ -148,6 +149,12 @@ Prints the waves, every estimate, the critical path, units that dominate the
 run (**Straggler risk**), the chosen mode, the Mode line for the approval table
 and, when one applies, an Advice line. Writes the schedule back into plan.json
 ("waves", "mode", "estimate", "estimate_p80", "unit_estimates", ...).
+
+--recalibrate, before each wave after the first, records the minutes of the
+units that have finished (sent to gated) in plan.json ("measured"), counts
+them as this project's units, and re-estimates the p50, p80, budget and cut
+of every unit of that wave and later ones not yet measured. The waves and the
+mode stay as approved; units already run keep their estimates.
 
 --accuracy compares recorded units with their estimate (the one the plan gave
 when recorded, else today's model) and says whether the estimates run low,
@@ -733,6 +740,35 @@ def planner_of(unit, sonnet_on):
     return "sonnet" if sonnet_on and small else "opus"
 
 
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def project_model(root, project, rows):
+    """(model, fixed-cost source, what to store in models/<project>.json) for
+    this project: its profile stack, the fixed cost measured from the event
+    log, and its recorded units. A changed profile fingerprint (re-detected
+    after PROFILE stale) re-measures the fixed cost from the commands logged
+    since."""
+    prof = read_profile(root)
+    stored = load_model(project) if project else {}
+    fingerprint = (prof or {}).get("fingerprint")
+    since = stored.get("fixed_since")
+    if stored and stored.get("fingerprint") != fingerprint:
+        since = now()
+    fixed, fixed_src = fixed_cost(root, prof, since=since)
+    stack = stack_of(prof)
+    model = calibration(project, rows, fixed, stack, stacks())
+    return model, fixed_src, {"stack": stack, "fingerprint": fingerprint, "fixed_since": since}
+
+
+def estimates(t, spread, state):
+    """{unit id: {p50, p80, budget, cut}} for unit minutes t: a cold project's
+    budgets never cut a unit."""
+    return {i: {"p50": m, "p80": round(m * spread), "budget": budget(m, round(m * spread), state),
+                "cut": state != "cold"} for i, m in t.items()}
+
+
 def opt(args, name, default=None):
     return args[args.index(name) + 1] if name in args else default
 
@@ -741,6 +777,8 @@ def main(args):
     if not args:
         print(__doc__)
         return 2
+    if args[0] == "--recalibrate":
+        return recalibrate(args[1:])
     if "--accuracy" in args:
         for line in accuracy(opt(args, "--project")):
             print(line)
@@ -751,17 +789,7 @@ def main(args):
     root = opt(args, "--root")
     project = opt(args, "--project") or (os.path.basename(os.path.normpath(root)) if root else None)
     rows = read_jsonl("runs.jsonl")
-    prof = read_profile(root)
-    stored = load_model(project) if project else {}
-    fingerprint = (prof or {}).get("fingerprint")
-    # A changed profile (re-detected after PROFILE stale) re-measures the
-    # fixed cost from the commands logged since.
-    since = stored.get("fixed_since")
-    if stored and stored.get("fingerprint") != fingerprint:
-        since = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    fixed, fixed_src = fixed_cost(root, prof, since=since)
-    stack = stack_of(prof)
-    model = calibration(project, rows, fixed, stack, stacks())
+    model, fixed_src, keep = project_model(root, project, rows)
     state = model["state"]
     others = other_active_runs()
     if "--max-parallel" in args:
@@ -791,7 +819,8 @@ def main(args):
         p80 = round(result["estimate"] * spread)
     else:
         p80 = plan(units, busy=busy, max_par=max_par, times=t80, queue=queue, heavy=heavy, synth=synth)["estimate"]
-    budgets = {i: budget(t[i], t80[i], state) for i in t}
+    unit_est = estimates(t, spread, state)
+    budgets = {i: e["budget"] for i, e in unit_est.items()}
     cut = state != "cold"
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
@@ -833,17 +862,66 @@ def main(args):
     data.update({"waves": result["waves"], "mode": result["mode"], "estimate": result["estimate"],
                  "estimate_p80": p80, "unit_minutes_used": model["size"][DEFAULT_KIND], "advice": advice, "split": split,
                  "critical_path": {"units": path_ids, "minutes": path_min}, "stragglers": risks,
-                 "confidence": {"state": state, "measured": model["measured"], "project": project},
-                 "unit_estimates": {str(u["id"]): {"p50": t[u["id"]], "p80": t80[u["id"]],
-                                                   "budget": budgets[u["id"]], "cut": cut,
-                                                   "planner": planners[u["id"]]}
+                 "confidence": {"state": state, "measured": model["measured"], "project": project}, "root": root,
+                 "unit_estimates": {str(u["id"]): dict(unit_est[u["id"]], planner=planners[u["id"]])
                                     for u in units}})
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
     if project:
-        save_model(project, {"stack": stack, "fingerprint": fingerprint, "fixed_since": since, "state": state,
-                             "measured": model["measured"],
-                             "updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
+        save_model(project, dict(keep, state=state, measured=model["measured"], updated=now()))
+    return 0
+
+
+def recalibrate(args):
+    """--recalibrate <plan.json> <next wave> [<unit>=<minutes> ...]: records
+    the measured minutes of finished units in the plan ("measured"), counts
+    them as this project's units, and re-estimates the units of the next wave
+    and later ones that have not been measured. The waves and the mode, which
+    the user approved, stay as they are."""
+    try:
+        path, nxt = args[0], int(args[1])
+        data = json.load(open(path, encoding="utf-8"))
+        units = normalize(data["units"])
+        got = {}
+        for a in args[2:]:
+            uid, minutes = a.split("=")
+            got[str(int(uid))] = float(minutes)
+    except (IndexError, OSError, ValueError, KeyError) as e:
+        print(f"recalibrate: could not read its input ({e}); usage: plan-waves.py --recalibrate <plan.json> "
+              "<next wave> [<unit>=<minutes> ...]")
+        return 2
+    by_id = {str(u["id"]): u for u in units}
+    waves = data.get("waves") or []
+    bad = [k for k, m in got.items() if k not in by_id or m <= 0]
+    if bad or not 1 <= nxt <= len(waves):
+        print(f"recalibrate: unit(s) {', '.join(bad) or '-'} not in the plan or not over 0 min, or wave {nxt} not "
+              f"between 1 and {len(waves)}")
+        return 2
+    measured = dict(data.get("measured") or {}, **got)
+    conf = data.get("confidence") or {}
+    project, root = conf.get("project"), data.get("root")
+    old = data.get("unit_estimates") or {}
+    run = {"project": project, "unit_minutes": [
+        {"id": k, "size": by_id[k]["size"], "min": m, "items": by_id[k].get("items"), "kind": by_id[k]["kind"],
+         "est": (old.get(k) or {}).get("p50")} for k, m in measured.items()]}
+    rows = read_jsonl("runs.jsonl")
+    model, _, _ = project_model(root, project, rows + [run])
+    state = model["state"]
+    spread = model["spread"] if state == "cold" else mode_spread(data.get("mode"), rows, model["spread"], project)[0]
+    later = [by_id[str(i)] for w in waves[nxt - 1:] for i in w["units"] if str(i) not in measured]
+    t = {u["id"]: unit_minutes(u, model, root) for u in later}
+    new = estimates(t, spread, state)
+    print(f"Recalibrated: {state} estimate, {model['measured']} unit(s) of {project} measured "
+          f"({len(measured)} in this run).")
+    for u in later:
+        k = str(u["id"])
+        print(f"  unit {k}: ≈{new[u['id']]['p50']} min (was {(old.get(k) or {}).get('p50', '?')}), "
+              f"budget {new[u['id']]['budget']}" + ("" if new[u["id"]]["cut"] else ", not cut"))
+        old[k] = dict(old.get(k) or {}, **new[u["id"]])
+    data.update({"measured": measured, "unit_estimates": old,
+                 "confidence": dict(conf, state=state, measured=model["measured"])})
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
     return 0
 
 

@@ -941,6 +941,12 @@ when a parallel wave follows another. Between two lane waves the unit gates
 are enough, as in a plain lane run. If the wave synthesis replies `stuck`,
 ask as section 7 describes before starting the next wave.
 
+Before each wave after the first, re-estimate the units still to run from
+the ones that finished, in one Bash call:
+`python "<skill>/scripts/plan-waves.py" --recalibrate "<runs>/<slug>-plan.json" <next wave> <unit>=<minutes> ...`,
+each finished unit with the minutes from its send time to its gate. It keeps
+the waves and the mode, and gives the next wave's prompts new budgets.
+
 After the last wave, run the final synthesis (`<final>` = `yes`), which opens
 the PR.
 
