@@ -11,6 +11,13 @@ import tempfile
 import time
 import unittest
 
+# Fixture repositories must never reach the caller's repository through an
+# inherited GIT_DIR (tests run inside `git rebase --exec` once wrote fixture
+# config into the developer's repo), even when this file runs on its own.
+for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    os.environ.pop(_var, None)
+
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(SKILL, "scripts")
 PLUGIN = os.path.dirname(os.path.dirname(SKILL))

@@ -11,6 +11,10 @@
 # Prints one line per check and "self-test: ok" or "self-test: FAILED", and
 # exits 0 or 1.
 set -uo pipefail
+# Tests build fixture repositories and run git in them. An inherited GIT_DIR
+# (as inside `git rebase --exec` or a hook) would send those writes to the
+# caller's repository instead, so none of these reach anything below.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 skill="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 py=$(command -v python || command -v python3)
 fail=0

@@ -219,6 +219,10 @@ if [ "$agents" = general-purpose ]; then
   impl_extra=", \`model: haiku\`; begin the prompt with: First read $impl_md and follow it as your standing instructions."
   impl_fix=" agent (\`model: haiku\`, its prompt starting with: First read $impl_md and follow it as your standing instructions.)"
 fi
+# general-purpose agents carry no agent type the guard knows, so the repository
+# is marked (guard.py FALLBACK); the orchestrator marks it before the first
+# agent too, this keeps it fresh for a long run.
+[ "$agents" = general-purpose ] && "$PROFILE_PY" "$scripts/guard.py" mark-fallback "$root" > /dev/null
 
 # The implementer's targeted checks run where the project keeps them: api/ in a
 # monorepo like hive-factory, the root in a single-package repo like HealthPro.

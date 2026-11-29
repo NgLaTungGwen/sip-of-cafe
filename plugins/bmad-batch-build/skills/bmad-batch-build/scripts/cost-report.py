@@ -353,6 +353,7 @@ def profile(lines, lab, acc, edits, waits, spans=None, user_events=None, base=0)
         gap = (ts(t) - ts(prev[0])).total_seconds() if prev else 0
         if gap > (3600 if w1 else 300) and cw > 2000:
             c["usd_idle"] += cw_usd
+            c["idle_writes"] += 1
             acc["_idle"][(lab, prev[1])] += cw_usd
         prev = (t, tool)
     if user_events is not None:
@@ -630,6 +631,12 @@ def report(paths, slug=None):
             "usd": round(sum(usd.values()), 2),
             "usd_by_role": {k: round(v, 2) for k, v in usd.items()},
             "usd_idle_max": round(sum(v["usd_idle"] for v in acc.values()), 2),
+            # The orchestrator (main session) has no 1-hour cache: every reply
+            # after a gap over 5 minutes (a wave, the approval) re-writes its
+            # whole context. Its share, kept apart from the subagents'.
+            "usd_main_write": round(acc["main"]["usd_write"], 2),
+            "usd_main_idle_max": round(acc["main"]["usd_idle"], 2),
+            "main_idle_writes": acc["main"]["idle_writes"],
             "mtok_in": round(tok_in / 1e6, 2), "ktok_out": round(tok_out / 1e3, 1),
             "mtok_w1h_subagents": round(sum(v["tok_w1h"] for k, v in acc.items() if k != "main") / 1e6, 2),
             # min_user_wait = min_ask + min_typed (rounded apart), kept for older readers.
@@ -1055,6 +1062,15 @@ def cache_warning(row):
     return None
 
 
+def orchestrator_cache(row):
+    """The recorded line's part on the main session's cache: what its writes
+    cost and how much of that, at most, were re-writes after an idle gap."""
+    if row.get("usd_main_write") is None:
+        return "orchestrator cache writes unknown"
+    return (f"orchestrator cache writes ${row['usd_main_write']:.1f} (idle re-writes "
+            f"≤${row.get('usd_main_idle_max') or 0:.1f} after {row.get('main_idle_writes') or 0} gap(s))")
+
+
 def record(slug, root):
     session = find_session(slug)
     if not session:
@@ -1085,7 +1101,7 @@ def record(slug, root):
           f"questions {row['min_ask']}m over {row['questions']}, typed {row['min_typed']}m; "
           f"rest {row['min_rest']}m), {row['workers']} workers, reviewed {row['units_reviewed']}, "
           f"first-review high+medium {row['first_review_high_medium']}, fix(merge) {row['fix_merge_commits']}, "
-          f"1h-TTL writes {row['mtok_w1h_subagents']} Mtok, turn budget hit: {', '.join(row['turn_budget_hit']) or 'none'}, "
+          f"1h-TTL writes {row['mtok_w1h_subagents']} Mtok, {orchestrator_cache(row)}, turn budget hit: {', '.join(row['turn_budget_hit']) or 'none'}, "
           f"skill issues: {len(issues)}")
     warning = cache_warning(row)
     if warning:

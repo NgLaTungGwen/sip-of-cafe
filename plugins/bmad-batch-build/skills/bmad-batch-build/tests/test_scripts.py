@@ -17,6 +17,13 @@ import threading
 import unittest
 from unittest import mock
 
+# Fixture repositories must never reach the caller's repository through an
+# inherited GIT_DIR (tests run inside `git rebase --exec` once wrote fixture
+# config into the developer's repo), even when this file runs on its own.
+for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    os.environ.pop(_var, None)
+
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 sys.path.insert(0, SCRIPTS)
 
@@ -447,6 +454,18 @@ class Journal(unittest.TestCase):
         j = journal.build(self.session, "run", "D:/repo", self.store)
         self.assertEqual(j["counts"].get("missing_reply"), 1)
 
+    def test_tickets_pending_in_the_run_file_is_a_problem(self):
+        """#21: a ticket script that still failed after its re-runs was only
+        mentioned at the end; the run file's TICKETS pending line now reaches
+        the journal and the report."""
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": self.store}):
+            rf = os.path.join(journal.run_dir.run_dir("D:/repo", "run", create=True), "run.md")
+            with open(rf, "w", encoding="utf-8") as fh:
+                fh.write("# run\nTICKETS pending: az boards failed: TF400813. Not authorized.\n")
+            j = journal.build(self.session, "run", "D:/repo", self.store)
+        notes = [it["detail"] for it in j["items"] if it["who"] == "run file (tickets)"]
+        self.assertEqual(notes, ["TICKETS pending: az boards failed: TF400813. Not authorized."])
+
 
 class LogEvent(unittest.TestCase):
     def test_error_line_is_the_last_error(self):
@@ -758,13 +777,23 @@ class PrepareWorktree(unittest.TestCase):
         # A copied install's first run: the session has not loaded the run's
         # agents, so the coder runs as general-purpose on Haiku with the
         # agent's instructions read from the skill ("batch-build did not launch").
-        _, toml = self.pinned(with_api=False, extra=("--agents", "general-purpose"))
+        wt, toml = self.pinned(with_api=False, extra=("--agents", "general-purpose"))
+        # The guard knows the run's general-purpose agents by this marker (#13),
+        # which goes with the run's last worktree.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(wt)))
+        marker = os.path.join(root, ".claude", "worktrees", ".bmad-fallback")
+        self.assertTrue(os.path.isfile(marker))
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "remove-worktree.sh"), root, "u1", "b1"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(marker))
         self.assertNotIn("general-purposehaiku-implementer", toml)
         self.assertIn("subagent_type: general-purpose", toml)
         self.assertIn("model: haiku", toml)
         self.assertIn("agents/haiku-implementer.md and follow it as your standing instructions", toml)
-        _, toml = self.pinned(with_api=False)
+        wt, toml = self.pinned(with_api=False)
         self.assertIn("subagent_type: haiku-implementer`)", toml)  # unchanged without fallback
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(wt), ".bmad-fallback")))
         # A Windows session with only PowerShell runs the bash commands through bash -c.
         self.assertIn("run each one as bash -c '<command>' through PowerShell", toml)
         self.tomllib_ok(toml)
@@ -1147,7 +1176,9 @@ class Setup(unittest.TestCase):
         self.assertRegex(out, r"UV (ok|installed)")
         # The plugin ships the agents itself; a copied install gets them in the project.
         plugin = os.path.exists(os.path.join(SKILL_DIR, "..", "..", ".claude-plugin", "plugin.json"))
-        self.assertIn("AGENTS plugin" if plugin else "AGENTS copied", out)
+        # A copied install's run states fallback mode's reduced limits (#13).
+        self.assertIn("AGENTS plugin" if plugin else "general-purpose agents, with no turn limit, no 1-hour cache and "
+                                                     "no tool limits", out)
         self.assertEqual(os.path.exists(os.path.join(root, ".claude", "agents", "bmad-batch-worker.md")), not plugin)
         self.assertIn("GUARD ok" if plugin else "GUARD off", out)
         self.assertIn("IGNORE added", out)
@@ -1418,6 +1449,133 @@ class Setup(unittest.TestCase):
     def test_gh_link_missing_reference(self):
         _, _, _, code = self.link_case(["1", "2"], closing=["3", "4"])
         self.assertEqual(code, "not linked: 5")
+
+    def test_gh_link_only_replaces_the_not_linked_line(self):
+        """#21: a PR opened while the ticket script failed. --link-only creates
+        the missing issue and puts the Work items: line where synthesis wrote
+        "Tickets: not linked", without a second line."""
+        tickets = load("gh_tickets", "gh_tickets.py")
+        written = []
+        body = "Summary\r\nTickets: not linked (gh api failed: 502)\r\nWork items: Refs #3\r\nEnd"
+
+        def replies(args, stdin):
+            if args[:2] == ("api", "user"):
+                return "me"
+            if args[-2:] == ("--input", "-") and args[3].endswith("/issues"):
+                return json.dumps({"number": 5, "id": 1005})
+            if args[:2] == ("pr", "view") and "body,baseRefName" in args:
+                return json.dumps({"body": body, "baseRefName": "develop"})
+            if args[:2] == ("pr", "edit"):
+                with open(args[args.index("--body-file") + 1], encoding="utf-8", newline="") as f:
+                    written.append(f.read())
+            if args[:2] == ("repo", "view"):
+                return "main"
+            return ""
+        calls = self.fake_gh(tickets, replies)
+        path = self.write_plan({
+            "stories": [{"key": "s1", "id": 3, "title": "S", "description": ""}],
+            "tasks": [{"unit": 1, "story": "s1", "id": 4, "title": "A", "description": ""},
+                      {"unit": 2, "story": "s1", "id": None, "title": "B", "description": "b"}]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            tickets.link_only(path, "9", {"1", "2"})
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual([t["id"] for t in json.load(f)["tasks"]], [4, 5])
+        self.assertEqual(written, ["Summary\r\nWork items: Closes #3, Closes #4, Closes #5\r\nEnd"])
+        self.assertEqual(sum(1 for a, _ in calls if a[-2:] == ("--input", "-") and a[3].endswith("/issues")), 1)
+
+    def test_gh_link_only_links_what_exists_and_fails_while_one_is_missing(self):
+        tickets = load("gh_tickets", "gh_tickets.py")
+        written = []
+
+        def replies(args, stdin):
+            if args[:2] == ("api", "user"):
+                return "me"
+            if args[-2:] == ("--input", "-") and args[3].endswith("/issues"):
+                raise RuntimeError("gh api -X failed: 502")
+            if args[:2] == ("pr", "view") and "body,baseRefName" in args:
+                return json.dumps({"body": "Summary\nTickets: not linked (502)\n", "baseRefName": "main"})
+            if args[:2] == ("pr", "edit"):
+                with open(args[args.index("--body-file") + 1], encoding="utf-8", newline="") as f:
+                    written.append(f.read())
+            return ""
+        self.fake_gh(tickets, replies)
+        path = self.write_plan({
+            "stories": [{"key": "s1", "id": 3, "title": "S", "description": ""}],
+            "tasks": [{"unit": 1, "story": "s1", "id": 4, "title": "A", "description": ""},
+                      {"unit": 2, "story": "s1", "id": None, "title": "B", "description": "b"}]})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exit_:
+                tickets.link_only(path, "9", {"1", "2"})
+        self.assertIn("still missing", str(exit_.exception.code))
+        # Unit 2 has no issue, so not every task is in the PR: Refs, not Closes.
+        self.assertEqual(written, ["Summary\nWork items: Refs #3, Refs #4\n"])
+
+    def test_gh_link_leaves_an_unchanged_body_alone(self):
+        tickets = load("gh_tickets", "gh_tickets.py")
+        calls = self.fake_gh(tickets, lambda args, stdin: json.dumps(
+            {"body": "x\nWork items: Refs #3, Refs #4\n", "baseRefName": "main"}) if args[:2] == ("pr", "view") else "")
+        path = self.write_plan(self.PLAN2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            tickets.link(path, "9", {"1"})
+        self.assertFalse(any(a[:2] == ("pr", "edit") for a, _ in calls))
+
+    PLAN2 = {"stories": [{"key": "s1", "id": 3, "title": "S", "description": ""}],
+             "tasks": [{"unit": 1, "story": "s1", "id": 4, "title": "A", "description": ""},
+                       {"unit": 2, "story": "s1", "id": 5, "title": "B", "description": ""}]}
+
+    def test_ado_link_only_adds_only_what_the_pr_lacks(self):
+        ado = load("ado_tickets", "ado_tickets.py")
+        calls, linked, described = [], {"4"}, []
+
+        def az(*args):
+            calls.append(args)
+            if args[:3] == ("account", "show", "--query"):
+                return "me@contoso.com"
+            if args[:3] == ("boards", "work-item", "create"):
+                return "5"
+            if args[:4] == ("repos", "pr", "work-item", "list"):
+                return "\n".join(sorted(linked))
+            if args[:4] == ("repos", "pr", "work-item", "add"):
+                linked.update(args[args.index("--work-items") + 1:args.index("-o")])
+            if args[:3] == ("repos", "pr", "show"):
+                return json.dumps(described[-1] if described else "Summary\r\nTickets: not linked (az: TF401019)\r\nEnd")
+            if args[:3] == ("repos", "pr", "update") and "--description" in args:
+                with open(args[args.index("--description") + 1][1:], encoding="utf-8", newline="") as f:
+                    described.append(f.read())
+            if args[:3] == ("boards", "query", "--wiql"):
+                return "4\n5"
+            return ""
+        ado.az = az
+        path = self.write_plan(json.loads(json.dumps(self.PLAN2)))
+        with open(path, "r+", encoding="utf-8") as f:
+            plan = json.load(f)
+            plan["tasks"][1]["id"] = None
+            f.seek(0), f.truncate(), json.dump(plan, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ado.link_only(path, "9", {"1", "2"})
+        adds = [a for a in calls if a[:4] == ("repos", "pr", "work-item", "add")]
+        self.assertEqual([a[a.index("--work-items") + 1:a.index("-o")] for a in adds], [("3", "5")])
+        self.assertEqual(described, ["Summary\r\nWork items: #3 #4 #5\r\nEnd"])
+        self.assertIn(("repos", "pr", "update", "--id", "9", "--transition-work-items", "true", "-o", "none"), calls)
+        # Run again: nothing left to add, and the description is already right.
+        calls.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            ado.link_only(path, "9", {"1", "2"})
+        self.assertFalse([a for a in calls if a[:4] == ("repos", "pr", "work-item", "add")])
+        self.assertEqual(len(described), 1)
+
+    def test_ado_link_pr_still_adds_every_id(self):
+        ado = load("ado_tickets", "ado_tickets.py")
+        calls = []
+
+        def az(*args):
+            calls.append(args)
+            return "3\n4" if args[:4] == ("repos", "pr", "work-item", "list") else ""
+        ado.az = az
+        with contextlib.redirect_stdout(io.StringIO()):
+            ado.link(self.write_plan(self.PLAN2), "9", {"1"})
+        self.assertEqual([a[:4] for a in calls if a[:2] == ("repos", "pr")],
+                         [("repos", "pr", "work-item", "add"), ("repos", "pr", "work-item", "list")])
 
 
 class NewRepo(unittest.TestCase):
@@ -3937,6 +4095,84 @@ class IntakeEndToEnd(unittest.TestCase):
 
 
 
+class GuardFallback(unittest.TestCase):
+    """#13: fallback mode's agents are general-purpose and start in the
+    session's cwd, so the guard (which sees only agent_type, agent_id and cwd)
+    recognised them only inside a prepared worktree: from the main checkout
+    they could push anything and open PRs unguarded."""
+
+    setUpClass = Guard.__dict__["setUpClass"]
+    hook, bash = Guard.hook, Guard.bash
+
+    def mark(self, verb="mark-fallback"):
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py"), verb, self.root],
+                              capture_output=True, text=True, check=True).stdout
+
+    def marker(self):
+        return os.path.join(self.root, ".claude", "worktrees", ".bmad-fallback")
+
+    def gp(self, cmd, **kw):
+        return self.bash(cmd, agent="general-purpose", agent_id="g1", **kw)
+
+    def tearDown(self):
+        if os.path.exists(self.marker()):
+            os.remove(self.marker())
+
+    def test_without_the_marker_general_purpose_agents_are_left_alone(self):
+        self.assertIsNone(self.gp("git push -u origin HEAD"))
+        self.assertIsNone(self.gp("gh pr create --title x --body y"))
+
+    def test_fallback_agents_push_and_open_prs_only_from_a_worktree(self):
+        self.assertIn("FALLBACK marked", self.mark())
+        for cmd in ("git push -u origin HEAD", "gh pr create --title x --body y",
+                    "az repos pr create --source-branch feat/run-1", f"git -C {self.root} push origin feat/x"):
+            self.assertIn("in fallback mode", self.gp(cmd) or "", cmd)
+        for cmd in (f"cd {self.wt} && git push -u origin HEAD", f"git -C {self.wt} push origin feat/run-1",
+                    f"cd {self.wt} && gh pr create --title x --body y"):
+            self.assertIsNone(self.gp(cmd), cmd)
+        # The run's other rules apply to them too, in the worktree as well.
+        self.assertIn("force pushes", self.gp(f"cd {self.wt} && git push --force origin HEAD"))
+        self.assertIn("merging the PR", self.gp("gh pr merge 12"))
+        self.assertIsNotNone(self.hook("Write", {"file_path": os.path.join(self.root, "a.txt")},
+                                       agent="general-purpose", agent_id="g1"))
+        # Recognised by the worktree its command names, from a cwd outside the repository.
+        self.assertIn("force pushes", self.gp(f"git -C {self.wt} push --force origin HEAD", cwd=tempfile.gettempdir()))
+        # The user's own session and other agent types are still left alone.
+        self.assertIsNone(self.bash("git push -u origin HEAD", agent=None, agent_id=None))
+        self.assertIsNone(self.bash("git push -u origin HEAD", agent="Explore", agent_id="e1"))
+
+    def test_a_stale_marker_is_ignored(self):
+        self.mark()
+        old = os.path.getmtime(self.marker()) - 49 * 3600
+        os.utime(self.marker(), (old, old))
+        self.assertIsNone(self.gp("git push -u origin HEAD"))
+
+    def test_the_marker_goes_with_the_last_worktree(self):
+        self.mark()
+        self.assertEqual(self.mark("unmark-fallback"), "")  # run-1 is still there
+        self.assertTrue(os.path.exists(self.marker()))
+        toml = os.path.join(self.wt, "_bmad", "custom", "bmad-build-auto.toml")
+        os.rename(toml, toml + ".off")
+        try:
+            self.assertIn("FALLBACK cleared", self.mark("unmark-fallback"))
+        finally:
+            os.rename(toml + ".off", toml)
+        self.assertFalse(os.path.exists(self.marker()))
+
+    @unittest.skipIf(os.name == "nt", "symlinked stubs")
+    def test_without_python_a_fallback_agent_is_denied(self):
+        self.mark()
+        d = tempfile.mkdtemp()
+        for tool in ("cat", "dirname", "git"):
+            os.symlink(shutil.which(tool), os.path.join(d, tool))
+        event = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": self.root,
+                 "agent_type": "general-purpose", "agent_id": "g1"}
+        run = lambda e: subprocess.run([bash_path(), os.path.join(SCRIPTS, "guard.sh")], input=json.dumps(e),
+                                       capture_output=True, text=True, env=dict(os.environ, PATH=d)).stdout
+        self.assertIn("no Python 3", run(event))
+        self.assertEqual(run(dict(event, agent_type="Explore")), "")
+
+
 class GuardLauncher(unittest.TestCase):
     """The hook ran `python` directly: on a machine with only python3 that was
     "command not found", a non-blocking hook error, so every guard rule was
@@ -4150,6 +4386,42 @@ class CacheWarning(unittest.TestCase):
         self.assertIn("warning = cache_warning(row)", record.split("\ndef ")[0])
 
 
+class OrchestratorCache(unittest.TestCase):
+    """#6: the main session has no 1-hour cache, and its re-writes after a
+    wave or the approval were mixed into the run's idle total."""
+
+    def test_main_session_writes_and_idle_rewrites_are_reported_apart(self):
+        cost = load("cost_report_main", "cost-report.py")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        session = os.path.join(d, "s1.jsonl")
+
+        def turn(i, t, cw):
+            return {"type": "assistant", "timestamp": t, "message": {
+                "id": f"m{i}", "model": "claude-opus-4-1", "content": [{"type": "text", "text": "x"}],
+                "usage": {"input_tokens": 10, "cache_creation_input_tokens": cw, "output_tokens": 5}}}
+        write_jsonl(session, [
+            {"type": "user", "timestamp": "2026-11-20T10:00:00Z",
+             "message": {"content": "<command-name>/bmad-batch-build</command-name>"}},
+            turn(1, "2026-11-20T10:00:05Z", 40000),
+            turn(2, "2026-11-20T10:02:00Z", 3000),   # warm: not a re-write
+            turn(3, "2026-11-20T10:50:00Z", 50000),  # after a 48-minute wave
+            turn(4, "2026-11-20T12:00:00Z", 60000),  # after the approval
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = cost.report([session])[0]
+        pin = cost.price("claude-opus-4-1")[0]
+        self.assertEqual(row["main_idle_writes"], 2)
+        self.assertAlmostEqual(row["usd_main_idle_max"], round(110000 * 1.25 * pin / 1e6, 2))
+        self.assertAlmostEqual(row["usd_main_write"], round(153000 * 1.25 * pin / 1e6, 2))
+        line = cost.orchestrator_cache(row)
+        self.assertRegex(line, r"^orchestrator cache writes \$[\d.]+ \(idle re-writes ≤\$[\d.]+ after 2 gap\(s\)\)$")
+        self.assertEqual(cost.orchestrator_cache({"usd": 1}), "orchestrator cache writes unknown")
+        with open(os.path.join(SCRIPTS, "cost-report.py"), encoding="utf-8") as fh:
+            record = fh.read().split("def record(")[1]
+        self.assertIn("{orchestrator_cache(row)}", record.split("\ndef ")[0])
+
+
 class Preflight(unittest.TestCase):
     """The preflight was a node one-liner in SKILL.md, hard-wired to
     127.0.0.1:55432, with the rule for when to run it in prose."""
@@ -4258,7 +4530,8 @@ class AfterTheRun(unittest.TestCase):
                      encoding="utf-8").read()
         ref = open(os.path.join(SKILL_DIR, "references", "after-the-run.md"), encoding="utf-8").read()
         headings = set(re.findall(r"^## (.+)$", ref, re.M))
-        self.assertEqual(headings, {"Reviews after the PR opens", "Deploys", "Enhance the skill", "Clean-up"})
+        self.assertEqual(headings, {"Tickets not linked", "Reviews after the PR opens", "Deploys", "Enhance the skill",
+                                    "Clean-up"})
         for text in (skill, split):
             named = re.findall(r'"([^"]+)"\s+in\s+`<(?:skill|core)>/references/after-the-run\.md`', text)
             named += re.findall(r'"([^"]+)"\s+in\s+that file', text)
@@ -4335,6 +4608,180 @@ class VersionSource(unittest.TestCase):
         show = lambda path: subprocess.run(git + ["show", f"main:{path}"], capture_output=True, text=True).stdout
         self.assertEqual(json.loads(show(f"{rel}/.claude-plugin/plugin.json"))["version"], "0.21.6")
         self.assertEqual(show(f"{rel}/skills/bmad-batch-build/VERSION").split()[0], "0.21.6")
+
+
+class InheritedGitEnv(unittest.TestCase):
+    """Tests run inside `git rebase --exec` must not write into the caller's repo."""
+
+    GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _repo(self, name):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path)
+        subprocess.run(["git", "init", "-q", path], check=True, env=os.environ.copy())
+        return path
+
+    def _config(self, repo):
+        return subprocess.run(["git", "config", "--file", os.path.join(repo, ".git", "config"),
+                               "--get", "fixture.marker"], capture_output=True, text=True).stdout.strip()
+
+    def test_each_test_module_drops_an_inherited_git_dir(self):
+        tests = os.path.dirname(os.path.abspath(__file__))
+        modules = sorted(f for f in os.listdir(tests) if f.startswith("test_") and f.endswith(".py"))
+        self.assertIn("test_layouts.py", modules)
+        for module in modules:
+            with self.subTest(module=module):
+                caller = self._repo(module + "-caller")
+                fixture = self._repo(module + "-fixture")
+                child = ("import importlib.util, subprocess, sys\n"
+                         "spec = importlib.util.spec_from_file_location('mod', sys.argv[1])\n"
+                         "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+                         "subprocess.run(['git', '-C', sys.argv[2], 'config', 'fixture.marker', 'written'], check=True)\n")
+                env = dict(os.environ, GIT_DIR=os.path.join(caller, ".git"))
+                r = subprocess.run([sys.executable, "-W", "ignore", "-c", child,
+                                    os.path.join(tests, module), fixture],
+                                   capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self._config(caller), "", "the fixture write reached the caller's repo")
+                self.assertEqual(self._config(fixture), "written")
+
+    def test_self_test_unsets_every_git_variable_before_running_anything(self):
+        with open(os.path.join(SCRIPTS, "self-test.sh"), encoding="utf-8") as fh:
+            text = fh.read()
+        unset = re.search(r"^unset (.+)$", text, re.M)
+        self.assertIsNotNone(unset)
+        self.assertEqual(sorted(unset.group(1).split()), sorted(self.GIT_VARS))
+        self.assertLess(unset.start(), text.index('for f in "$skill"/scripts/*.sh'))
+
+
+class Rollback(unittest.TestCase):
+    """#4: a ship went to every project at once with no way back but a new
+    hand-made fix, and nothing recorded which version each place ran."""
+
+    REL = "plugins/bmad-batch-build"
+
+    def setUp(self):
+        rel = self.REL
+        self.origin, self.git = git_repo({
+            f"{rel}/.claude-plugin/plugin.json": json.dumps({"name": "bmad-batch-build", "version": "0.21.4"}) + "\n",
+            # Drifted, as before 0.21.6: the higher of the two is the version.
+            f"{rel}/skills/bmad-batch-build/VERSION": "0.17.3 2026-11-18\n",
+            f"{rel}/skills/bmad-batch-build/scripts/self-test.sh": "#!/usr/bin/env bash\nexit 0\n",
+            f"{rel}/skills/bmad-batch-build/scripts/install-skill.py": "",
+            f"{rel}/a.txt": "z\n"})
+        self.commit({f"{rel}/.claude-plugin/plugin.json": json.dumps({"name": "bmad-batch-build", "version": "0.21.5"}) + "\n",
+                     f"{rel}/a.txt": "a\n"}, "release 0.21.5")
+        subprocess.run(self.git + ["config", "receive.denyCurrentBranch", "updateInstead"], check=True)
+        self.store = tempfile.mkdtemp().replace("\\", "/")
+        self.home = tempfile.mkdtemp()
+        self.src = os.path.join(self.store, "src", "sip-of-cafe")
+        subprocess.run(["git", "clone", "-q", self.origin, self.src], check=True)
+        self.proj = tempfile.mkdtemp().replace("\\", "/")
+        os.makedirs(os.path.join(self.proj, ".claude", "skills", "bmad-batch-build"))
+        with open(os.path.join(self.proj, ".claude", "skills", "bmad-batch-build", "VERSION"), "w") as fh:
+            fh.write("0.21.6 2026-11-29\n")
+        os.makedirs(os.path.join(self.store, "install"))
+        with open(os.path.join(self.store, "install", "installs.json"), "w") as fh:
+            json.dump({"targets": [{"root": self.proj}]}, fh)
+        for d in (self.origin, self.store, self.home, self.proj):
+            self.addCleanup(shutil.rmtree, d, True)
+
+    def commit(self, files, msg):
+        for path, text in files.items():
+            with open(os.path.join(self.origin, path), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        subprocess.run(self.git + ["commit", "-q", "-am", msg], check=True)
+
+    def ship(self, *args):
+        env = dict(os.environ, BMAD_RUNS_DIR=self.store, HOME=self.home, USERPROFILE=self.home,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        return subprocess.run([bash_path(), os.path.join(SCRIPTS, "ship-enhancement.sh"), *args],
+                              capture_output=True, text=True, env=env)
+
+    def show(self, path):
+        r = subprocess.run(self.git + ["show", f"main:{self.REL}/{path}"], capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else None
+
+    def version(self):
+        return json.loads(self.show(".claude-plugin/plugin.json"))["version"], self.show("skills/bmad-batch-build/VERSION").split()[0]
+
+    def log(self):
+        with open(os.path.join(self.store, "releases.jsonl"), encoding="utf-8") as fh:
+            return [json.loads(x) for x in fh]
+
+    def draft(self):
+        sgit = ["git", "-C", self.src, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(sgit + ["checkout", "-q", "-b", "enhance/x"], check=True)
+        with open(os.path.join(self.src, self.REL, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("b\n")
+        with open(os.path.join(self.src, self.REL, "new.txt"), "w", encoding="utf-8") as fh:
+            fh.write("new\n")
+        subprocess.run(sgit + ["add", "-A"], check=True)
+        subprocess.run(sgit + ["commit", "-q", "-m", "fix: x"], check=True)
+        subprocess.run(sgit + ["checkout", "-q", "main"], check=True)
+
+    def test_ship_then_roll_back_twice_as_new_versions(self):
+        self.draft()
+        r = self.ship("enhance/x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--rollback", r.stdout)
+        head = subprocess.run(self.git + ["rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+        row = self.log()[0]
+        self.assertEqual((row["action"], row["version"], row["commit"], row["branch"], row["install_exit"]),
+                         ("ship", "0.21.6", head, "enhance/x", 0))
+        self.assertRegex(row["date"], r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual((row["plugin"], row["targets"]), (None, [{"root": self.proj, "version": "0.21.6"}]))
+        # The source clone was fast-forwarded, at the very end.
+        self.assertEqual(subprocess.run(["git", "-C", self.src, "rev-parse", "HEAD"], capture_output=True,
+                                        text=True).stdout.strip(), head)
+
+        r = self.ship("--rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version(), ("0.21.7", "0.21.7"))
+        self.assertEqual(self.show("a.txt"), "a\n")
+        self.assertIsNone(self.show("new.txt"))  # added by the bad release: gone
+        row = self.log()[1]
+        self.assertEqual((row["action"], row["version"], row["restores"]), ("rollback", "0.21.7", "0.21.5"))
+        # History is kept: the bad release is still there, under the rollback.
+        subjects = subprocess.run(self.git + ["log", "--format=%s", "main"], capture_output=True, text=True).stdout
+        self.assertEqual(subjects.splitlines()[:2], ["revert(bmad-batch-build): roll back to 0.21.5", "fix: x"])
+
+        # A second rollback goes further back instead of re-shipping 0.21.6.
+        r = self.ship("--rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version(), ("0.21.8", "0.21.8"))
+        self.assertEqual(self.show("a.txt"), "z\n")
+        self.assertEqual(self.log()[2]["restores"], "0.21.4")
+        with open(os.path.join(self.store, "enhance-log.md"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        self.assertTrue(lines[0].startswith("- shipped enhance/x as "))
+        self.assertTrue(lines[2].startswith("- rolled back to 0.21.4 as "), lines)
+
+        # A named version comes back too, even one that is not the latest.
+        r = self.ship("--rollback", "0.21.6")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.version()[0], self.show("new.txt")), ("0.21.9", "new\n"))
+
+    def test_a_rollback_that_cannot_be_done_pushes_nothing(self):
+        for args, why in ((("--rollback", "9.9.9"), "no release 9.9.9"),
+                          (("--rollback", "0.21.5"), "not older than the current release 0.21.5"),
+                          (("--rollback", "--force"), "usage:"),
+                          (("--rollback", "0.21.4", "x"), "usage:")):
+            r = self.ship(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn(why, r.stdout, args)
+        r = self.ship("--rollback")  # to 0.21.4, then nothing is older
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = subprocess.run(self.git + ["rev-parse", "main"], capture_output=True, text=True).stdout
+        r = self.ship("--rollback")
+        self.assertIn("no release before 0.21.4; nothing pushed", r.stdout)
+        self.assertEqual(subprocess.run(self.git + ["rev-parse", "main"], capture_output=True, text=True).stdout, before)
+        self.assertEqual(len(self.log()), 1)
 
 
 if __name__ == "__main__":

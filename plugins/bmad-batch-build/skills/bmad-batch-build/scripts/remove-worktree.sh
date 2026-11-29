@@ -40,6 +40,9 @@ if [ "$mode" != none ]; then
   db_drop "$root" "$db" || echo "could not drop $db" >&2
 fi
 
+# The fallback-mode marker goes with the run's last worktree (guard.py).
+"$PROFILE_PY" "$here/guard.py" unmark-fallback "$root" || true
+
 # -d refuses a branch that is not merged. After a squash-merged PR every unit
 # branch reads as unmerged; delete those with -D once the PR is confirmed merged.
 git -C "$root" branch -d "$branch"

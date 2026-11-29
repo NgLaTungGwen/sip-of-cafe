@@ -77,6 +77,12 @@ Paths in this skill:
 
 ## 0. Set up
 
+**A later step of an earlier run** (the user names a run's slug or PR for
+its deploys, a review, clean-up or tickets not linked):
+don't start a run and skip setup. Get `<runs>` with `run_dir.py`, read
+`<runs>/<slug>.md` for the PR, branches, worktrees and tickets, and go
+straight to that step ("After the summary", section 9).
+
 **The commands in this skill are bash.** Run them with the Bash tool. When
 this session has no Bash tool, only PowerShell (Claude Code on Windows can be
 set up that way), run each one as `bash -c '<command>'` through PowerShell:
@@ -129,10 +135,15 @@ this run:
   bmad-batch-worker, bmad-batch-synthesis and bmad-batch-enhancer), and
   begin its prompt with `First read <skill>/agents/<agent>.md and follow it as
   your standing instructions.` Add to every worker and synthesis prompt:
-  `Fallback mode: pass --agents general-purpose to prepare-worktree.sh.` In
-  the approval message say, in one line, that this run uses general-purpose
-  agents because the run's agents load at the next session start, and that it
-  costs somewhat more (no 1-hour cache).
+  `Fallback mode: pass --agents general-purpose to prepare-worktree.sh.`
+  Before the first agent, run
+  `python "<skill>/scripts/guard.py" mark-fallback "<root>"`: the guard then
+  treats every general-purpose subagent in `<root>` as a run agent and lets
+  it push or open a PR only from inside a prepared worktree. In the approval
+  message and the run file say, in one line, that this run uses
+  general-purpose agents because the run's agents load at the next session
+  start, so it runs with reduced limits: no turn limit, no 1-hour cache
+  (it costs somewhat more) and no tool limits (connectors stay available).
 
 Every agent name below is written with this prefix: `<agents>bmad-batch-worker`,
 `<agents>bmad-batch-planner` (launched by each worker), `<agents>bmad-batch-synthesis`,
@@ -277,8 +288,8 @@ It writes the template with the Source prompt filled in, prints the intake's
 path, and writes `INTAKE start` into the run file. It refuses to overwrite an
 existing intake: a resumed run keeps its own. Record the run at
 `<runs>/<slug>.md`. That file holds the source summary, the units, their
-branches and worktrees, and their gate results. Keep it updated after every
-step so the run can be resumed.
+branches and worktrees, their gate results and, at the end, the PR link.
+Keep it updated after every step so the run can be resumed.
 
 **Map the code** without reading it yourself. Your context is re-written in
 full every time a worker, synthesis or the user answers after a long gap,
@@ -835,8 +846,9 @@ approved intake or approve the new one (a real failure, so it may ask).
      one Bash call with `run_in_background: true` and a long timeout:
      `python "<skill>/scripts/<tickets script>" "<runs>/<slug>-tickets.json"`.
      The IDs are written back into that file. If the call fails, re-run it, at most twice;
-     it creates only what is still missing. If it still fails, carry on with the
-     build and report the error at the end. Tickets never block the code.
+     it creates only what is still missing. If it still fails, write
+     `TICKETS pending: <its last error line>` into the run file and carry on
+     with the build (step 8 reconciles it). Tickets never block the code.
    - **Wave 1's workers:** one foreground `Agent` call per unit for a parallel
      wave, or the first unit's worker for a lane wave, using the prompts in
      `<skill>/references/worker.md`. Each worker runs `bmad-build-auto`, which
@@ -1056,7 +1068,8 @@ The units left out are kept across waves too.
 Then:
 
 - **`RESULT: wave-green`:** start the next wave.
-- **`RESULT: pr`:** go to step 8.
+- **`RESULT: pr`:** if its `TICKETS:` line says not linked, write
+  `TICKETS pending: <why>` into the run file. Then go to step 8.
 - **`RESULT: stuck`:** show the failure in your message: what failed, the
   error lines and what synthesis already tried. Ask the decision synthesis
   named as one short question, its choices as the options, and add **Stop**,
@@ -1099,7 +1112,9 @@ Then end with a short summary:
 - the PR link
 - the tickets, with links: the story, each Task and which unit it belongs to,
   what was created and what was reused, and whether ADO or GitHub will close
-  them when the PR completes
+  them when the PR completes. When the run file says `TICKETS pending` or
+  synthesis's `TICKETS:` line says not linked, read "Tickets not linked" in
+  `<skill>/references/after-the-run.md` and give the user its command.
 - the units that were merged, and any that were left out. A left-out unit's
   Task stays open and isn't linked.
 - the repairs synthesis made, and its `REVIEW:` line: what the fresh review
@@ -1115,8 +1130,9 @@ Then end with a short summary:
   findings it would have caught. Offer to add the ones the user picks, as a
   separate small change after this PR.
 - anything the user should look at first
-- the `recorded` line from the call above: cost, time, and whether the 1-hour
-  cache took effect and any agent ran out of turns. Pass a `WARNING:` line
+- the `recorded` line from the call above: cost, time, this session's own
+  cache writes and idle re-writes, and whether the 1-hour cache took effect
+  and any agent ran out of turns. Pass a `WARNING:` line
   under it on word for word.
 - **What happened:** the `journal:` line from the call above, then the
   journal's problems, failures first: one line each with who, what and how
@@ -1124,6 +1140,10 @@ Then end with a short summary:
   every skill issue. Say plainly when nothing went wrong.
 
 Don't remove the worktrees. Offer to clean them up after the PR merges.
+End with one line: the later steps (deploys, a review, clean-up, linking
+tickets) cost less in a new session that invokes this skill with
+`<step> for run <slug>`, because this session has no 1-hour cache and its
+first reply after hours re-writes the whole run's context.
 
 ### After the summary
 
@@ -1142,7 +1162,8 @@ The plugin's `hooks/hooks.json` runs `scripts/guard.py` (through `guard.sh`,
 which finds a Python) before every shell command and file edit. If the guard
 can't run or fails on a call by one of the run's agents, it denies the call;
 `setup.sh` checks it works before a run (`GUARD`). For the run's agents (and any agent working inside a
-batch worktree) it denies what must stay with the user: changing the main
+batch worktree, or any general-purpose subagent of a fallback-mode run) it
+denies what must stay with the user: changing the main
 checkout, force pushes or pushes to a protected branch, merging or
 completing a PR, starting or approving pipelines and deploys, infrastructure
 changes, dropping a non-test database. Your own session is affected by one

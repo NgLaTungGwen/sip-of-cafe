@@ -48,13 +48,21 @@ if [[ $input =~ $re_tool ]] && [[ ${input//\\\\//} == */.claude/worktrees/* ]] &
 fi
 
 # Any other subagent working in a prepared batch worktree (a worker's
-# reviewers, the general-purpose agents of fallback mode).
+# reviewers), and a general-purpose subagent in a repository whose run is in
+# fallback mode (guard.py's FALLBACK marker; its age is not checked here).
 re_id='"agent_id"[[:space:]]*:[[:space:]]*"[^"]'
 re_cwd='"cwd"[[:space:]]*:[[:space:]]*"([^"]*)"'
+re_gp='"agent_type"[[:space:]]*:[[:space:]]*"general-purpose"'
 if [[ $input =~ $re_id ]] && [[ $input =~ $re_cwd ]]; then
   cwd=${BASH_REMATCH[1]//\\\\//}
   if [[ $cwd/ =~ ^(.*/\.claude/worktrees/[^/]+)/ ]] && [ -f "${BASH_REMATCH[1]}/_bmad/custom/bmad-build-auto.toml" ]; then
     deny "$why"
+  fi
+  if [[ $input =~ $re_gp ]]; then
+    top=${cwd%%/.claude/worktrees/*}
+    common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && \
+      [[ $common == */.git ]] && top=${common%/.git}
+    [ -f "$top/.claude/worktrees/.bmad-fallback" ] && deny "$why"
   fi
 fi
 exit 0

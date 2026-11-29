@@ -120,6 +120,18 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.0:** ships can be undone, and failures leave a trail.
+  `ship-enhancement.sh --rollback [<version>]` brings an earlier release
+  back as a new version, through the same self-test, push and install, and
+  `releases.jsonl` records every ship and rollback and the version each
+  project runs. When the ticket script still fails after its re-runs, the
+  run file says `TICKETS pending`, the PR says `Tickets: not linked
+  (<why>)`, and `--link-only` later creates and links only what is missing.
+  In fallback mode the guard knows the run's general-purpose agents by a
+  repo marker and lets them push and open PRs only from a prepared worktree,
+  and the run states its reduced limits. The cost report shows the
+  orchestrator's own cache writes and idle re-writes, and later steps start
+  in a new session. Tests no longer inherit GIT_* variables.
 - **0.21.9:** a thinner SKILL.md. The reviews after the PR opens, the
   deploy check, the enhance step and the clean-up moved to
   `references/after-the-run.md`. SKILL.md says when to read each one, so the
@@ -481,8 +493,12 @@ Node.js when BMAD still has to be installed. Optional: `az` (signed in) for
 Azure DevOps tickets and PRs, `gh` for GitHub issues and PRs, Docker for projects whose
 tests need a database. Claude Code loads a new `.claude/agents` folder at
 the next session start, so the first run after an npx install uses
-general-purpose agents with the same instructions instead of stopping; it
-costs a little more (no 1-hour cache).
+general-purpose agents with the same instructions instead of stopping
+(fallback mode). Those run with reduced limits, which the run states: no turn
+limit, no 1-hour cache (it costs a little more) and no tool limits. Where the
+plugin's guard is installed, it treats every general-purpose subagent in the
+repository as one of the run's agents while the run lasts, and lets it push
+or open a PR only from inside a prepared worktree.
 
 ### Update
 
@@ -786,7 +802,9 @@ Any other command goes through your normal permission rules.
   trivial test through the queue. A broken test setup stops the run in
   seconds.
 - **Cost and time:** `cost-report.py --record` writes the run's cost, time,
-  cache use and review coverage. It adds one row per run to
+  cache use and review coverage, with the orchestrator's own cache writes and
+  its re-writes after idle gaps apart (it has no 1-hour cache, so later steps
+  such as the deploy check are cheaper in a new session). It adds one row per run to
   `~/.claude/bmad-batch-runs/runs.jsonl`, across all projects and with the
   machine's CPUs and RAM. It also sweeps up any run that wasn't recorded, and
   keeps gzipped logs, because Claude Code deletes transcripts after 30 days.
@@ -840,7 +858,10 @@ Any other command goes through your normal permission rules.
   - Azure DevOps tickets need the Azure CLI with the `azure-devops`
     extension and `az devops configure` defaults. GitHub issues need `gh`
     signed in (`gh auth login`) with write access to the repository. If
-    ticket creation fails, the run carries on and reports it.
+    ticket creation still fails after two re-runs, the run carries on: the
+    run file says `TICKETS pending`, the PR says `Tickets: not linked (<why>)`,
+    and the summary gives the `--link-only` command that creates what is
+    missing and links it to the PR once the cause is fixed.
   - The PR opens on Azure DevOps (`az repos pr`) or GitHub (`gh pr`).
 
 ### Troubleshooting
@@ -893,8 +914,17 @@ Everyone else skips it.
    one where a session ran the skill in the last 15 minutes (`--force`
    overrides that); `--copy` forces copying even when the plugin is
    installed. Start a new session after a ship to load the new version.
+4. **Roll back:** a bad release is undone with
+   `scripts/ship-enhancement.sh --rollback [<version>]` (the ship prints the
+   exact command). It restores the plugin as the release before the current
+   one (or `<version>`) left it, as a new, higher version, never rewriting
+   history, then self-tests, pushes and installs it like a ship. A second
+   rollback goes one release further back.
 
-The decisions are logged in `~/.claude/bmad-batch-runs/enhance-log.md`.
+The decisions are logged in `~/.claude/bmad-batch-runs/enhance-log.md`, and
+every ship and rollback in `~/.claude/bmad-batch-runs/releases.jsonl`: version,
+commit, date, the user-scope plugin's version and the version copied into each
+project in `installs.json`.
 
 ### Recent changes
 

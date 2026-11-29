@@ -41,12 +41,23 @@ One PR per unit (bmad-batch-build-split): links only the unit's task and turns
 close-on-complete on, so the task closes when its own PR completes. The story
 is not linked: ADO transitions every work item linked to a completed PR, so
 the first unit PR to complete would close it. The PR description names it.
+
+usage: python ado_tickets.py <plan.json> --link-only <pr id> --merged <unit,...> [--unit-pr]
+
+Reconciles a PR that opened without its links (the run file says TICKETS
+pending): creates the work items still missing from the plan, as the first
+usage does, then links only the IDs the PR does not have yet, and replaces
+the "Tickets: not linked (...)" line synthesis left in the description with
+a Work items: line. Exits non-zero while a work item is still missing or
+unlinked, so it can simply be run again.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
@@ -107,6 +118,15 @@ def run_all(jobs, errors: list) -> None:
 
 
 def main(path: str) -> None:
+    errors = create_missing(path)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        sys.exit(1)
+
+
+def create_missing(path: str) -> list:
+    """Creates the plan's work items whose id is null and writes their IDs
+    back; returns the errors."""
     with open(path, encoding="utf-8") as f:
         plan = json.load(f)
     errors: list = []
@@ -143,10 +163,7 @@ def main(path: str) -> None:
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=2, ensure_ascii=False)
-
-    if errors:
-        print("\n".join(errors), file=sys.stderr)
-        sys.exit(1)
+    return errors
 
 
 CLOSED_STATES = "'Closed','Done','Removed','Resolved','Completed'"
@@ -191,7 +208,10 @@ def link_targets(plan: dict, merged: set, unit_pr: bool = False, children=None, 
     return stories, task_ids, close
 
 
-def link(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
+NOT_LINKED = re.compile(r"^Tickets: not linked\b[^\r\n]*", re.M)  # a CRLF description keeps its \r
+
+
+def link(path: str, pr: str, merged: set, unit_pr: bool = False, only_missing: bool = False) -> None:
     with open(path, encoding="utf-8") as f:
         plan = json.load(f)
     skipped: list = []
@@ -203,7 +223,12 @@ def link(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
     ids = [str(i) for i in stories + tasks]
     if not ids:
         sys.exit("no merged unit has a ticket id")
-    az("repos", "pr", "work-item", "add", "--id", pr, "--work-items", *ids, "-o", "none")
+    todo = ids
+    if only_missing:
+        have = set(az("repos", "pr", "work-item", "list", "--id", pr, "--query", "[].id", "-o", "tsv").split())
+        todo = [i for i in ids if i not in have]
+    if todo:
+        az("repos", "pr", "work-item", "add", "--id", pr, "--work-items", *todo, "-o", "none")
     if close:
         az("repos", "pr", "update", "--id", pr, "--transition-work-items", "true", "-o", "none")
     linked = az("repos", "pr", "work-item", "list", "--id", pr, "--query", "[].id", "-o", "tsv").split()
@@ -212,6 +237,35 @@ def link(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
     missing = set(ids) - set(linked)
     if missing:
         sys.exit(f"not linked: {' '.join(sorted(missing))}")
+    if only_missing:
+        replace_not_linked(pr, "Work items: " + " ".join(f"#{i}" for i in ids))
+
+
+def replace_not_linked(pr: str, line: str) -> None:
+    """Swaps the description's "Tickets: not linked" line for `line`. The text
+    goes through a file (az reads @<file>): a multi-line argument breaks in
+    az.cmd on Windows."""
+    desc = json.loads(az("repos", "pr", "show", "--id", pr, "--query", "description", "-o", "json") or "null") or ""
+    new = NOT_LINKED.sub(lambda _: line, desc, count=1)
+    if new == desc:
+        return
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8", newline="") as f:
+        f.write(new)
+    try:
+        az("repos", "pr", "update", "--id", pr, "--description", f"@{f.name}", "-o", "none")
+    finally:
+        os.unlink(f.name)
+    print("description: the Tickets: not linked line is now the Work items: line")
+
+
+def link_only(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
+    """Creates what the plan still lacks, then links what the PR lacks (see the docstring)."""
+    errors = create_missing(path)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+    link(path, pr, merged, unit_pr, only_missing=True)
+    if errors:
+        sys.exit(f"still missing: {len(errors)} work item(s) could not be created; run --link-only again")
 
 
 if __name__ == "__main__":
@@ -219,9 +273,11 @@ if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    if "--link-pr" in sys.argv:
-        args = sys.argv[1:]
+    args = sys.argv[1:]
+    mode = next((m for m in ("--link-pr", "--link-only") if m in args), None)
+    if mode:
         merged = args[args.index("--merged") + 1].split(",") if "--merged" in args else []
-        link(args[0], args[args.index("--link-pr") + 1], set(merged), "--unit-pr" in args)
+        (link if mode == "--link-pr" else link_only)(args[0], args[args.index(mode) + 1], set(merged),
+                                                     "--unit-pr" in args)
     else:
         main(sys.argv[1])

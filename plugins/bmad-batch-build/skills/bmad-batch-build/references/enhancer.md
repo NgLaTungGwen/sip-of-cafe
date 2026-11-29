@@ -43,7 +43,9 @@ Self-test roots: <roots>
      recur across all recorded runs, with how many runs and which versions)
    - <store>/enhance-log.md if it exists (earlier decisions; don't repeat a
      rejected idea, and if an item that was fixed in version X still happens
-     in runs on X or later, the fix did not work: say so)
+     in runs on X or later, the fix did not work: say so; a "rolled back to
+     X" line means the releases after X were undone, so don't redraft one of
+     them unchanged)
 
 2. Classify every problem in the journal, and the top recurring ones:
    - skill: a fault in this skill's scripts, its reference prompts, SKILL.md

@@ -4,6 +4,25 @@ The parts of a run that come after the summary, or later when the user asks.
 SKILL.md says when to read each one. `<skill>`, `<root>`, `<runs>`, `<slug>`,
 `<base>`, `<iwt>` and `<agents>` mean what SKILL.md says.
 
+## Tickets not linked
+
+The ticket script still failed after its two re-runs (`TICKETS pending` in
+the run file), or synthesis could not link the PR (`TICKETS: not linked`), so
+the PR says `Tickets: not linked (<why>)`. Once the cause is fixed (an expired
+`az login` or `gh auth`, a missing permission), one command creates what is
+still missing and links only what the PR lacks:
+
+```bash
+cd "<root>" && python "<skill>/scripts/<tickets script>" "<runs>/<slug>-tickets.json" --link-only <pr id> --merged <the merged units, n,n,...>
+```
+
+In a split run, give one command per PR, with that PR's unit and `--unit-pr`.
+Give the user the command filled in, with absolute paths, so a later session
+can run it. It replaces the PR's `Tickets: not linked` line with the
+`Work items:` line, and exits non-zero while something is still missing, so
+it can simply be run again. When it succeeds, write `TICKETS linked` into the
+run file.
+
 ## Reviews after the PR opens
 
 The code was reviewed on the integration branch before the PR opened
@@ -33,7 +52,9 @@ run's $318:
 
 The deploy pipelines run on `<base>` after someone merges the PR, so they are
 checked when the user says the PR is merged or asks how the deploys went
-(`/loop 15m check the deploys of <slug>` keeps checking). In one Bash call:
+(`/loop 15m check the deploys of <slug>` keeps checking; start it in a new
+session, whose small context is cheap to re-write every 15 minutes, not in
+the run's own). In one Bash call:
 
 ```bash
 python "<skill>/scripts/ci-status.py" deploy <pr id> --root "<iwt>" --wait 240 [--ignore "<ci ignore>"]
@@ -91,10 +112,17 @@ It rebases the branch onto the latest source, re-runs the self-test, pushes,
 and installs it: on a machine with the plugin installed it updates the
 plugin (`claude plugin update`), otherwise it copies the skill into every
 project in `~/.claude/bmad-batch-runs/install/installs.json`. Tell the user
-to start a new session to load it.
+to start a new session to load it, and give them the rollback command the
+script printed (`ship: to undo it: ...`), with a line on what it does: it
+restores the release before this one as a new, higher version (history is
+kept), with the same self-test, push and install; `--rollback <version>`
+restores a named release instead, and a second rollback goes one release
+further back. Run it the same way when the user says "roll it back".
 Unshipped drafts are the `enhance/*` branches in
 `~/.claude/bmad-batch-runs/src/sip-of-cafe`; the decisions are in
-`~/.claude/bmad-batch-runs/enhance-log.md`.
+`~/.claude/bmad-batch-runs/enhance-log.md`, and every ship and rollback, with
+its version, commit, date and the version each place now runs, in
+`~/.claude/bmad-batch-runs/releases.jsonl`.
 
 `python "<skill>/scripts/runs-summary.py"` compares all recorded runs by skill
 version; with `--problems` it lists the problems that recur across runs.

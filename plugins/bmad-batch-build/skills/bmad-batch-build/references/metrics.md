@@ -47,6 +47,7 @@ at least that often.
 | `mode` | `lane`, `parallel`, `waves`, or null for runs before modes were recorded |
 | `usd`, `usd_by_role` | Cost in USD, total and per role (`main`, `worker`, `planner`, `planner_sonnet` (a Sonnet planner, the `sonnet_planner` trial), `haiku`, `implementer`, `reviewer`, `synthesis`, `explore`, `other`); `implementer` is a worker's general-purpose coder, counted under `reviewer` before 0.12.13 |
 | `usd_idle_max` | Upper bound on the cost of cache re-writes after the cache expired in an idle gap, summed over all agents |
+| `usd_main_write`, `usd_main_idle_max`, `main_idle_writes` | The orchestrator's (main session's) cache writes in USD, the upper bound of those that were re-writes after a gap over its 5-minute TTL, and how many such gaps; null on rows recorded before they existed |
 | `mtok_in`, `ktok_out`, `mtok_w1h_subagents` | Input Mtok, output ktok, subagent 1-hour cache writes in Mtok |
 | `min_wall` | Wall time of the run, minutes: from its own start (its skill invocation, or its run file's creation) to its own last synthesis result |
 | `min_user_wait` | Minutes spent waiting for the user: `min_ask` + `min_typed` (each rounded on its own) |
