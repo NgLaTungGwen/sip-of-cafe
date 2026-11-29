@@ -922,6 +922,104 @@ class PrepareWorktree(unittest.TestCase):
         self.assertIn("unless the intent, the spec's Verification or AGENTS.md requires one", toml)
 
 
+class PushHook(unittest.TestCase):
+    """guard.py is a regex denylist on the commands an agent types. Every
+    prepared worktree also gets a git pre-push hook, in that worktree alone,
+    that refuses force pushes, remote deletions and pushes to a protected
+    branch whatever runs the push, and still runs the project's hooks."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp().replace("\\", "/")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.remote = self.tmp + "/remote.git"
+        self.root = self.tmp + "/repo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.remote], check=True)
+        subprocess.run(["git", "clone", "-q", self.remote, self.root], check=True, capture_output=True)
+        os.makedirs(os.path.join(self.root, "_bmad", "custom"))
+        self.write(self.root + "/.gitignore", "_bmad/\n.claude/\n")
+        self.git(self.root, "add", ".gitignore")
+        self.git(self.root, "commit", "-qm", "init")
+        self.git(self.root, "push", "-q", "origin", "HEAD:main")
+        self.git(self.root, "push", "-q", "origin", "HEAD:release/1")
+
+    def write(self, path, text, mode=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", newline="\n") as fh:
+            fh.write(text)
+        if mode:
+            os.chmod(path, mode)
+
+    def git(self, where, *args, check=True):
+        return subprocess.run(["git", "-C", where, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=check)
+
+    def prepare(self, name="u1"):
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "prepare-worktree.sh"), self.root, name, "feat/" + name,
+                            "--no-install", "--base", "origin/main"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wt = r.stdout.strip().splitlines()[-1]
+        self.git(wt, "commit", "-q", "--allow-empty", "-m", "work")
+        return wt, r.stderr
+
+    def push(self, wt, *args):
+        return self.git(wt, "push", "-q", "origin", *args, check=False)
+
+    def test_the_run_branch_pushes_and_protected_or_forced_pushes_are_refused(self):
+        wt, err = self.prepare()
+        self.assertIn("push hook: ", err)
+        self.assertEqual(self.push(wt, "HEAD").returncode, 0)
+        for args, why in ((["HEAD:main"], "pushing to the protected branch main"),
+                          (["HEAD:release/1"], "pushing to the protected branch release/1"),
+                          (["--delete", "feat/u1"], "deleting refs/heads/feat/u1")):
+            r = self.push(wt, *args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("push hook: refused: " + why, r.stderr)
+        self.git(wt, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+        r = self.push(wt, "--force", "HEAD")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not a fast-forward of the remote (a force push)", r.stderr)
+
+    def test_the_profile_base_is_protected(self):
+        self.write(self.root + "/.claude/bmad-batch-project.json", json.dumps({"base": "contoso-stable"}))
+        wt, _ = self.prepare()
+        r = self.push(wt, "HEAD:contoso-stable")
+        self.assertIn("refused: pushing to the protected branch contoso-stable", r.stderr)
+
+    def test_only_the_worktree_is_hooked_and_the_projects_hooks_still_run(self):
+        log = self.tmp + "/hooks.log"
+        for name in ("pre-push", "commit-msg"):
+            self.write(self.root + "/.git/hooks/" + name, f'#!/bin/sh\necho "{name} $(cat | wc -l)" >> "{log}"\n', 0o755)
+        wt, _ = self.prepare()
+        self.git(wt, "commit", "-q", "--allow-empty", "-m", "second")
+        self.assertEqual(self.push(wt, "HEAD").returncode, 0)
+        with open(log) as fh:
+            lines = fh.read().split()
+        self.assertIn("commit-msg", lines)
+        self.assertEqual(lines[lines.index("pre-push") + 1], "1")  # the pushed ref, passed on
+        # The main checkout keeps its own hooks folder and may push main.
+        self.assertEqual(self.git(self.root, "config", "--worktree", "core.hooksPath", check=False).stdout, "")
+        self.git(self.root, "commit", "-q", "--allow-empty", "-m", "on main")
+        self.assertEqual(self.push(self.root, "HEAD:main").returncode, 0)
+
+    def test_a_hooks_path_pointing_back_at_the_worktree_hooks_does_not_loop(self):
+        wt, _ = self.prepare()
+        own = self.git(wt, "config", "--worktree", "core.hooksPath").stdout.strip()
+        self.git(self.root, "config", "core.hooksPath", own)
+        r = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "HEAD"], capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_hooks_path_set_after_the_install_is_followed(self):
+        # husky sets core.hooksPath (relative) when npm ci runs, after the worktree exists.
+        wt, _ = self.prepare()
+        log = self.tmp + "/husky.log"
+        self.write(wt + "/.husky/_/pre-push", f'#!/bin/sh\necho ran >> "{log}"\nexit 1\n', 0o755)
+        self.git(wt, "config", "core.hooksPath", ".husky/_")
+        r = self.push(wt, "HEAD")
+        self.assertNotEqual(r.returncode, 0)  # the project's hook refused it
+        self.assertTrue(os.path.exists(log))
+
+
 class Metrics(unittest.TestCase):
     """metrics.py export leaves nothing identifying in a bundle, and import dedupes."""
 
@@ -2314,6 +2412,9 @@ class Guard(unittest.TestCase):
             f"cd {self.wt} && git push origin +feat/run-1",
             f"cd {self.wt} && git push origin :feat/old",
             f"cd {self.wt} && git commit --no-verify -m x",
+            f"git -C {self.wt} -c core.hooksPath=/dev/null push origin HEAD",
+            f"cd {self.wt} && git config --worktree --unset core.hooksPath",
+            "git config extensions.worktreeConfig false",
             "gh pr merge 12 --squash",
             "az repos pr update --id 5 --status completed",
             "az repos pr update --id 5 --auto-complete true",

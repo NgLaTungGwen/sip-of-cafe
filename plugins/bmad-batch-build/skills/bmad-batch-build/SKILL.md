@@ -1167,7 +1167,8 @@ changes, dropping a non-test database. Your own session is affected by one
 rule only: an `Agent` call whose prompt names a batch worktree must use a
 run agent type or pass a `model`, so no unit silently inherits this session's
 model. Nothing else in your own session is checked. A
-copied (non-plugin) install has no guard. An agent that reports a guard
+copied install has no guard; every worktree's pre-push hook (`push-hook.sh`)
+still refuses those pushes. An agent that reports a guard
 denial needs the user's decision: pass it on.
 
 ## 9. After the merge: the deploys

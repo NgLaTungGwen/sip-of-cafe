@@ -449,6 +449,37 @@ from running the code, not on an agent saying it is done:
 
   The agent reports the denial instead of working around it. Your own
   sessions aren't affected.
+- **A pre-push hook backs the guard up.** The guard reads only the commands
+  an agent types. Every batch worktree also gets a git `pre-push` hook
+  (`scripts/push-hook.sh`, set through that worktree's own `core.hooksPath`,
+  so the main checkout is untouched) that refuses force pushes, remote
+  branch deletions and pushes to `main`, `master`, `develop`, `trunk`,
+  `release/*` and the profile's base, whatever started the push. It then runs
+  the project's own hook, and every other hook still runs as before. The
+  first worktree turns on `extensions.worktreeConfig` in the repository
+  (needs Git 2.26 or later).
+
+#### Recommended server-side protection
+
+Both layers run on your machine and an agent can, in principle, get around
+them. The server is the layer that holds. Set it up once per repository:
+
+- **GitHub** (Settings, Rules, Rulesets, or Branches): a ruleset on the
+  default branch and `release/*` with "Restrict deletions", "Block force
+  pushes", "Require a pull request before merging" (at least 1 approval,
+  dismiss stale approvals), "Require status checks to pass", and no bypass
+  for the account the runs use.
+- **Azure DevOps** (Repos, Branches, the branch's Branch policies): "Require
+  a minimum number of reviewers" (1 or more, "Allow requestors to approve
+  their own changes" off), "Build validation", and, under Security, deny
+  "Force push (rewrite history, delete branches and tags)" and "Bypass
+  policies when completing pull requests" for the runs' identity.
+- **The token the runs use:** a GitHub fine-grained token for only the
+  repositories involved, with Contents, Pull requests and Issues read and
+  write, and no Actions, Administration, Workflows or Environments write.
+  An Azure DevOps PAT with Code (Read & write), Work Items (Read & write) and
+  nothing for Build (execute), Release or Environments. With branch policies
+  in place, such a token can open a PR but never merge or deploy it.
 
 Formerly `bmad-parallel-build` (renamed in 0.6.0). If you still have the old
 plugin, uninstall `bmad-parallel-build@sip-of-cafe` and install
