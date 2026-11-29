@@ -3337,7 +3337,7 @@ class Affected(unittest.TestCase):
     worker's test run share, with its one force-full list."""
 
     def test_force_full_inert_and_code_paths(self):
-        for p in ("packages/contracts/src/x.ts", "api/db/migrations/001.sql", "api/vitest.config.ts",
+        for p in ("api/db/migrations/001.sql", "api/vitest.config.ts",
                   "tsconfig.base.json", "apps/tsconfig.json", "apps/bun.lock", "package-lock.json",
                   "api/test/global-cleanup.ts", "api/test/setup.ts", ".claude/bmad-batch-project.json",
                   "api/package.json"):
@@ -3346,6 +3346,10 @@ class Affected(unittest.TestCase):
             self.assertEqual(affected.kind_of(p), "inert", p)
         for p in ("api/src/x.ts", "apps/src/page.tsx", "api/test/user.test.ts"):
             self.assertEqual(affected.kind_of(p), "code", p)
+        # A shared package forces the full run through the project's hotspots,
+        # never through a name in the script's own list.
+        self.assertEqual(affected.kind_of("packages/shared/src/x.ts"), "code")
+        self.assertEqual(affected.kind_of("packages/shared/src/x.ts", ["packages/shared/**"]), "force")
 
     ROWS = [("build-typecheck", ".", "check"), ("test", ".", "test"), ("apps", "apps", "check"),
             ("apps-test", "apps", "test"), ("ratchet-x", ".", "ratchet")]
@@ -3364,7 +3368,8 @@ class Affected(unittest.TestCase):
 
     def test_force_full_and_no_diff(self):
         everything = [r[0] for r in self.ROWS]
-        self.assertEqual(self.picked(["README.md", "packages/contracts/a.ts"]), ("full", everything))
+        self.assertEqual(self.picked(["README.md", "packages/shared/a.ts"], force=["packages/shared/**"]),
+                         ("full", everything))
         self.assertEqual(self.picked(["README.md"], full=True), ("full", everything))
         # No diff to read: as before, apps/ only with --apps.
         self.assertEqual(self.picked(None), ("nodiff", ["build-typecheck", "test", "ratchet-x"]))
@@ -3396,9 +3401,9 @@ class Affected(unittest.TestCase):
     def test_a_force_full_path_or_an_unknown_runner_runs_the_full_suite(self):
         root = self.workspaces()
         full = [("RUN", ".", "npm test"), ("RUN", "apps", "bun run test")]
-        out = affected.tests(root, "abc123", ["api/src/a.ts", "packages/contracts/index.ts"])
+        out = affected.tests(root, "abc123", ["api/src/a.ts", "packages/shared/index.ts"], force=["packages/shared/**"])
         self.assertEqual([o[:3] for o in out], full)
-        self.assertIn("packages/contracts/index.ts", out[0][3])
+        self.assertIn("packages/shared/index.ts", out[0][3])
         self.assertEqual([o[:3] for o in affected.tests(root, "abc123", ["lib/x.ts"])], full)
 
     def test_db_probe(self):

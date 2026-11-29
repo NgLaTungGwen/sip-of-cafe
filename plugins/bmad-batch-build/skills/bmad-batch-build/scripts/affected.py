@@ -13,7 +13,8 @@ then one "select|skip<TAB>name<TAB>kind<TAB>why" line per row. A check is
 selected when a code file under its dir changed since the merge base with
 <rev>; "." covers every dir except the --separate ones. A change to docs, YAML
 or scripts only selects no check (ratchets still run when YAML changed: the
-pipeline's caps live there). A FORCE_FULL path selects everything, and so does
+pipeline's caps live there). A FORCE_FULL path or one of the profile's
+hotspots.force_full selects everything, and so does
 --full. With no diff to read (no git, no commit, unknown base) everything is
 selected as before this script existed, rows under apps/ or infra/ only with
 --apps or --infra.
@@ -51,10 +52,11 @@ prof_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(prof_mod)
 
 # Paths whose change can break tests anywhere, so a unit or a verify that
-# touches one runs everything. The one list; verify.sh and the worker's test
-# run both read it through this script.
+# touches one runs everything: this list, which holds for any project, plus
+# the project's own hotspots.force_full (profile.py hotspots: the shared
+# packages it builds, its migrations, its configs). verify.sh and the
+# worker's test run both read them through this script.
 FORCE_FULL = [
-    "packages/contracts/*",          # the shared API contracts every workspace imports
     "*/migrations/*", "migrations/*",
     "*.prisma",
     "vitest.config.*", "*/vitest.config.*", "vitest.workspace.*", "*/vitest.workspace.*",
@@ -80,9 +82,9 @@ def matches(path, patterns):
     return any(fnmatch.fnmatchcase(path, p) for p in patterns)
 
 
-def kind_of(path):
-    """force, inert or code."""
-    if matches(path, FORCE_FULL):
+def kind_of(path, force=()):
+    """force, inert or code; <force> are the project's hotspot globs."""
+    if matches(path, FORCE_FULL) or any(prof_mod.glob_match(path, g) for g in force):
         return "force"
     return "inert" if matches(path, INERT) else "code"
 
@@ -121,19 +123,24 @@ def summary(files):
     return files[0] + (f" (+{len(files) - 1} more)" if len(files) > 1 else "")
 
 
-def select(rows, files, *, full=False, notest=False, only=(), flags=(), separate=()):
+def force_globs(wt):
+    """The project's hotspots.force_full (detected when the profile has none)."""
+    return prof_mod.hotspots(prof_mod.load(wt), wt)["force_full"]
+
+
+def select(rows, files, *, full=False, notest=False, only=(), flags=(), separate=(), force=()):
     """[(select|skip, name, kind, why)] and the (mode, why) line."""
     if files is None:
         mode = ("nodiff", "no diff against the base to read: every check runs")
     else:
-        forced = [f for f in files if kind_of(f) == "force"]
+        forced = [f for f in files if kind_of(f, force) == "force"]
         if full:
             mode = ("full", "--full")
         elif forced:
             mode = ("full", f"a path that forces the full run changed: {summary(forced)}")
         else:
             mode = ("diff", f"{len(files)} files changed since the base")
-    code = [f for f in files or [] if kind_of(f) == "code"]
+    code = [f for f in files or [] if kind_of(f, force) == "code"]
     yaml = [f for f in files or [] if f.endswith((".yml", ".yaml"))]
     out = []
     for name, d, kind in rows:
@@ -254,17 +261,19 @@ def full_suite(wt):
     return out
 
 
-def tests(wt, base, files):
+def tests(wt, base, files, force=None):
     """[(RUN, dir, cmd, why)] or [(NONE, why)]."""
+    force = force_globs(wt) if force is None else force
+
     def full(why):
         cmds = full_suite(wt)
         return [("RUN", d, c, why) for d, c in cmds] or [("NONE", f"{why}, but the project has no full suite")]
     if files is None:
         return full("no diff against the base to read")
-    forced = [f for f in files if kind_of(f) == "force"]
+    forced = [f for f in files if kind_of(f, force) == "force"]
     if forced:
         return full(f"a path that forces the full suite changed: {summary(forced)}")
-    code = [f for f in files if kind_of(f) == "code"]
+    code = [f for f in files if kind_of(f, force) == "code"]
     if not code:
         return [("NONE", "only docs, YAML or scripts changed: no test is affected")]
     by_ws = {}
@@ -363,7 +372,7 @@ def main(args):
         split = lambda s: [x for x in (s or "").split(",") if x]  # noqa: E731
         mode, out = select(rows, changed_files(wt, base), full="--full" in args, notest="--no-test" in args,
                            only=split(opt(args, "--only")), separate=split(opt(args, "--separate")),
-                           flags=[f for f in ("apps", "infra") if f"--{f}" in args])
+                           flags=[f for f in ("apps", "infra") if f"--{f}" in args], force=force_globs(wt))
         print("mode\t" + "\t".join(mode))
         for line in out:
             print("\t".join(line))

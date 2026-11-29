@@ -33,11 +33,12 @@ word, nothing summarised), to `<runs>/<slug>-prompt.txt` with the Write tool,
 then create the intake:
 
 ```bash
-python "<skill>/scripts/intake.py" new "<runs>" <slug> --prompt-file "<runs>/<slug>-prompt.txt"
+python "<skill>/scripts/intake.py" new "<runs>" <slug> --prompt-file "<runs>/<slug>-prompt.txt" --root "<root>"
 ```
 
-It writes the template with the Source prompt filled in, prints the intake's
-path, and writes `INTAKE start` into the run file. It refuses to overwrite an
+It writes the template with the Source prompt filled in and the project's
+single-owner hotspots (the profile's `hotspots`, see below) named in the
+Coupling map placeholder, prints the intake's path, and writes `INTAKE start` into the run file. It refuses to overwrite an
 existing intake: a resumed run keeps its own. Record the run at
 `<runs>/<slug>.md`. That file holds the source summary, the units, their
 branches and worktrees, their gate results and, at the end, the PR link.
@@ -90,8 +91,9 @@ When there is a map, tell Explore to start from the modules and paths it names
 for each requirement and to search beyond them only where they don't cover the
 requirement. Ask it for a compact map, not file contents: for each
 requirement, the files it would change, the existing interfaces it touches,
-and any shared hotspot (migrations, `packages/contracts`, lockfiles, a file
-two requirements both need). Send a second `Explore` only for a gap in that
+and any shared hotspot (the project's single-owner hotspots that `intake.py
+new` put in the Coupling map placeholder, a file two requirements both
+need). Send a second `Explore` only for a gap in that
 map.
 
 **Fill the intake** with the Write or Edit tool, section by section (the
@@ -138,9 +140,11 @@ A unit is a piece of work that one worker can build and test on its own, from
   it, so both run at the same time. Put the two in one unit only when the
   interface can't be pinned down before implementation starts.
 - **Shared hotspots get one owner.** A single unit owns all of a run's
-  migrations, all `packages/contracts` changes and all lockfile changes. If
-  several units need contract changes, the owner unit makes them and the
-  agreed shape is pinned under Shared interfaces for the others.
+  changes to each of the profile's single-owner hotspots (`hotspots.single_owner`:
+  the shared packages the workspace builds and the migrations folders;
+  `profile.py hotspots "<root>"` prints them). If several units need a change
+  there, the owner unit makes it and the agreed shape is pinned under Shared
+  interfaces for the others.
 - **Record real dependencies, and only those.** When unit B can't build or
   test without unit A's code (it imports A's new module or types at compile
   time, or its tests run A's code), and an agreed interface can't stand in

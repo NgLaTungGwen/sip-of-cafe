@@ -31,9 +31,10 @@ The same file takes two waits off the worker's critical path:
   workspace such as `apps/` the changed test files and the ones beside the
   changed sources. It runs the full suite (and `apps/`'s `bun test`) only when
   the unit touches a path that can break any test: `affected.py`'s
-  `FORCE_FULL` list (packages/contracts, migrations, test setup, vitest,
-  vite, jest or tsconfig config, a package.json or lockfile, the profile), or
-  a workspace whose runner it doesn't know. The full suite runs once, in
+  `FORCE_FULL` list (migrations, test setup, vitest, vite, jest or tsconfig
+  config, a package.json or lockfile, the profile) or the profile's
+  `hotspots.force_full` (the pinned suite fact names them), or a workspace
+  whose runner it doesn't know. The full suite runs once, in
   synthesis.
 
 ## Dispatch prompt

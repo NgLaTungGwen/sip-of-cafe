@@ -261,12 +261,18 @@ if s=$(profile_get "$root" targeted); then
   t_test=$(printf '%s\n' "$s" | awk -F'\t' '$1=="test"{print $2}')
   t_tc=$(printf '%s\n' "$s" | awk -F'\t' '$1=="typecheck"{print $2}')
 fi
+# The project's hotspots (profile.py hotspots: the profile's, else detected),
+# named in the suite and review-sizing facts.
+hot() { "$PROFILE_PY" "$scripts/profile.py" hotspots "$wt" "$1" 2>/dev/null | tr -d '\r' | paste -sd, - | sed 's/,/, /g'; }
+force_list=$(hot force_full) owned_list=$(hot single_owner)
+force_list=${force_list:-none listed} owned_list=${owned_list:-none listed}
 # These go into TOML basic strings below, where a bare " or \ breaks the file
 # (a suite of GOOGLE_CREDENTIALS="$(cat '...')" halted render_skill.py), so
 # they are escaped once here; nothing outside the TOML uses them.
 toml_esc() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
 suite_cmd=$(toml_esc "$suite_cmd") suite_dir=$(toml_esc "$suite_dir") checks=$(toml_esc "$checks")
 t_test=$(toml_esc "$t_test") t_tc=$(toml_esc "$t_tc")
+force_list=$(toml_esc "$force_list") owned_list=$(toml_esc "$owned_list")
 # The suite part of the testing fact, or what to do when there is no suite.
 # A unit runs only the tests its change affects (affected-tests.sh, from the
 # commit the worktree starts at); the full suite runs once, in synthesis,
@@ -288,7 +294,7 @@ if [ -z "$profiled" ] && [ -f "$wt/apps/package.json" ] && { [ -f "$wt/apps/bun.
   apps_full=" and \`cd $wt/apps && $apps_suite\`"
 fi
 if [ -n "$suite_cmd" ]; then
-  suite_fact="The spec's Verification section lists the targeted test files, the typecheck of each touched workspace, and the affected tests exactly once; the affected tests are the only check you run. They are the tests this unit's change reaches, not the full suite: synthesis runs the full suite once, for the whole run. Run them off the critical path: as soon as the implementation subagent returns, start \`bash $bg run $wt suite \\\"bash $heavy 'bash $affected $wt $start'\\\"\` as a Bash call with run_in_background: true, and launch the review straight away. It runs \`vitest run --changed $start\` in each touched vitest workspace, in a bun workspace the changed test files and those beside the changed sources, and prints what it chose and why. When the unit touches a path that can break any test (packages/contracts, migrations, test setup, vitest or tsconfig config, a package.json or lockfile, the project profile), it runs the full suite instead (\`cd $suite_dir && $suite_cmd\`$apps_full); do not start the full suite by hand. Before review triage, run \`bash $bg wait $wt suite\` (again while it prints still running) and triage a failure like any other review finding. After a failure, send the fix to a new implementation subagent, which re-runs only the failing files."
+  suite_fact="The spec's Verification section lists the targeted test files, the typecheck of each touched workspace, and the affected tests exactly once; the affected tests are the only check you run. They are the tests this unit's change reaches, not the full suite: synthesis runs the full suite once, for the whole run. Run them off the critical path: as soon as the implementation subagent returns, start \`bash $bg run $wt suite \\\"bash $heavy 'bash $affected $wt $start'\\\"\` as a Bash call with run_in_background: true, and launch the review straight away. It runs \`vitest run --changed $start\` in each touched vitest workspace, in a bun workspace the changed test files and those beside the changed sources, and prints what it chose and why. When the unit touches a path that can break any test (this project's hotspots: $force_list; in any project also migrations, test setup, vitest or tsconfig config, a package.json or lockfile, the project profile), it runs the full suite instead (\`cd $suite_dir && $suite_cmd\`$apps_full); do not start the full suite by hand. Before review triage, run \`bash $bg wait $wt suite\` (again while it prints still running) and triage a failure like any other review finding. After a failure, send the fix to a new implementation subagent, which re-runs only the failing files."
 else
   suite_fact="This project has no full test suite to run (its project profile lists none, for example because AGENTS.md forbids running tests): skip the full-suite step. A workflow step that asks for a passing test per row, such as the Matrix Test Audit, is met by tracing each row to the code that satisfies it, and the spec says so."
 fi
@@ -369,7 +375,7 @@ Launch a subagent with no prior conversation context, using the \`${impl_type}\`
 [[workflow.review_layers]]
 id = "blind-hunter"
 name = "Blind Hunter"
-when = "your worker prompt has a \`Risk:\` line and it says \`Risk: med\` or \`Risk: high\` (with \`Risk: low\`, skip this layer whatever the size). With no Risk line, the 0.16.0 size rule: the unit is not small and low-risk. It is small and low-risk only when all three hold: your worker prompt says \`Size: S\`; the diff has fewer than 400 changed lines (insertions plus deletions, from \`git -C $wt diff --shortstat <baseline_revision>\`); and it touches no contract, migration or auth code (no changed path in a contracts package or a migrations folder, none with auth, session, permission or role in its path, and no change to an interface the intent agreed on). With no Size line, run it."
+when = "your worker prompt has a \`Risk:\` line and it says \`Risk: med\` or \`Risk: high\` (with \`Risk: low\`, skip this layer whatever the size). With no Risk line, the 0.16.0 size rule: the unit is not small and low-risk. It is small and low-risk only when all three hold: your worker prompt says \`Size: S\`; the diff has fewer than 400 changed lines (insertions plus deletions, from \`git -C $wt diff --shortstat <baseline_revision>\`); and it touches no contract, migration or auth code (no changed path in this project's single-owner hotspots ($owned_list) or a migrations folder, none with auth, session, permission or role in its path, and no change to an interface the intent agreed on). With no Size line, run it."
 instruction = """
 Launch a context-free subagent with \`model: sonnet\` (the review-sizing fact replaces step-04's same-model rule for this layer), with this prompt:
 

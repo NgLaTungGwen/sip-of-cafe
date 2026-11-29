@@ -8,6 +8,7 @@ usage: python profile.py detect <root> [--write]   draft a profile from the file
        python profile.py get <root or worktree> <key>
        python profile.py branch <root> <type> <slug>   the run's branch name, from branch_pattern
        python profile.py due <worktree> <install|after_merge> <rev>   which steps re-run after a merge
+       python profile.py hotspots <root> [single_owner|force_full]   the hotspot globs
        python profile.py set <root> <key[.field]> <JSON value>   change one field
                                                 (e.g. set . suite '{"dir": ".", "cmd": "npm test"}')
 
@@ -38,6 +39,20 @@ after_merge step runs after every merge and an install step when its
 folder's lockfile or manifest changed. A glob without "/" matches a file
 name at any depth; with "/" it matches the whole path ("*" crosses "/", and
 a leading "**/" may match nothing).
+
+"hotspots" (detect fills it; optional) names the paths no two units share:
+
+    "hotspots": {"single_owner": ["packages/shared/**", "db/migrations/**"],
+                 "force_full":   ["packages/shared/**", "db/migrations/**",
+                                  "package-lock.json", "vitest.config.*", "tsconfig*.json"]}
+
+"single_owner" paths are changed by one unit per run (the intake's split
+rule); "force_full" paths make a unit's affected test run, and verify, run
+everything, on top of affected.py's own list (manifests, lockfiles, test
+setup). Detect puts the shared packages it builds and the migrations folders
+in both, and the lockfiles and test and TypeScript configs in force_full
+only. A list the profile leaves out is detected from the repository each
+time (`hotspots`), so an older profile behaves as it did.
 
 An optional "app" turns on the check in the running app (app-check.sh):
 
@@ -580,6 +595,63 @@ def changed_since(path, rev):
     return [x.strip() for x in r.stdout.splitlines() if x.strip()] if r.returncode == 0 else None
 
 
+# Config files that make every test run: listed in the detected
+# hotspots.force_full when the repository has one of the kind.
+TEST_CONFIGS = ["vitest.config.*", "vitest.workspace.*", "jest.config.*", "bunfig.toml", "tsconfig*.json",
+                "conftest.py", "pytest.ini"]
+
+
+def migration_dirs(root, depth=4):
+    """Folders named migrations, up to <depth> levels down, outside SKIP."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(root):
+        rel = rel_of(root, dirpath)
+        level = 0 if rel == "." else rel.count("/") + 1
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP and not d.startswith(".")) if level < depth else []
+        if os.path.basename(dirpath) == "migrations" and rel != ".":
+            found.append(rel)
+            dirnames[:] = []
+    return found
+
+
+def detect_hotspots(root, shared_dirs=None):
+    """{"single_owner": [...], "force_full": [...]}: the shared packages
+    (prebuild) and migrations folders go in both, since one unit owns them
+    and a change there can break any test; the lockfiles and the test and
+    TypeScript configs only force the full suite (two units may both touch a
+    lockfile)."""
+    if shared_dirs is None:
+        shared_dirs = prebuild(root, node_dirs(root))[2]
+    owned = [d + "/**" for d in shared_dirs if d != "."] + [d + "/**" for d in migration_dirs(root)]
+    names = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = rel_of(root, dirpath)
+        dirnames[:] = [d for d in dirnames if d not in SKIP and not d.startswith(".")] if rel.count("/") < 2 else []
+        names.update(filenames)
+    locks = [n for n in LOCK_NAMES if n in names]
+    configs = [c for c in TEST_CONFIGS if any(fnmatch.fnmatchcase(n, c) for n in names)]
+    return {"single_owner": owned, "force_full": owned + locks + configs}
+
+
+def hotspots(prof, root):
+    """The profile's hotspots, each list it leaves out detected from the
+    repository, so a profile written before 0.23.0 gets what detect would
+    write."""
+    h = (prof or {}).get("hotspots")
+    h = h if isinstance(h, dict) else {}
+    out = {}
+    for key in ("single_owner", "force_full"):
+        v = h.get(key)
+        if isinstance(v, list):
+            out[key] = [str(x) for x in v]
+        else:
+            if "detected" not in out:
+                out["detected"] = detect_hotspots(root)
+            out[key] = out["detected"][key]
+    out.pop("detected", None)
+    return out
+
+
 def fingerprint(root):
     """Lockfiles, package scripts and the prebuild inputs (prebuild_inputs):
     when they change, the profile may be stale."""
@@ -659,7 +731,7 @@ def detect(root):
     # Prebuild steps go after the dependency install, and again after a merge
     # when what they build changed (when_changed); a sync copies sources into
     # the tree, so it runs only after a merge, where its result is committed.
-    steps, codegen, _, notes = prebuild(root, dirs)
+    steps, codegen, shared_dirs, notes = prebuild(root, dirs)
     for step in steps + codegen:
         entry = {k: v for k, v in step.items() if k != "after_merge_only"}
         if not step.get("after_merge_only"):
@@ -667,6 +739,7 @@ def detect(root):
         prof["after_merge"].append(entry)
     if notes:
         prof["notes"] = "; ".join(filter(None, [prof["notes"], "prebuild: " + "; ".join(notes)]))
+    prof["hotspots"] = detect_hotspots(root, shared_dirs)
     env = os.path.join(root, ".env")
     if os.path.exists(env) and any(line.startswith("DATABASE_URL=") for line in open(env, encoding="utf-8", errors="ignore")):
         # On by default: a shared test database lets parallel suites delete
@@ -700,6 +773,10 @@ def show(prof):
     t = prof.get("targeted") or {}
     out.append(f"targeted: {t.get('dir')}: test `{t.get('test')}`, typecheck `{t.get('typecheck')}`" if t else "targeted: none")
     out += [f"after merge: {c['dir']}: {c['cmd']}{when_text(c)}" for c in prof.get("after_merge") or []]
+    h = prof.get("hotspots") or {}
+    for key, label in (("single_owner", "one unit owns"), ("force_full", "full suite on")):
+        if isinstance(h.get(key), list):
+            out.append(f"hotspots, {label}: {', '.join(h[key]) or 'none'}")
     out.append(f"database: {json.dumps(prof.get('database'))}")
     if prof.get("branch_pattern"):
         out.append(f"branches: {prof['branch_pattern']}")
@@ -786,6 +863,12 @@ def main(args):
             print("PROFILE unconfirmed")
         else:
             print(f"PROFILE ok (confirmed {prof['confirmed']})")
+        return 0
+    if cmd == "hotspots":
+        h = hotspots(prof, root)
+        for key in [k for k in ("single_owner", "force_full") if len(args) < 3 or args[2] == k]:
+            for g in h[key]:
+                print(g if len(args) >= 3 else f"{key}\t{g}")
         return 0
     if prof is None:
         return 1

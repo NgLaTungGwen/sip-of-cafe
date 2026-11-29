@@ -179,9 +179,9 @@ the checks whose dir has a code change: the root checks for anything outside
 `apps/` and `infra/`, the `apps/` checks for `apps/`, the `infra/` checks for
 `infra/`, with or without `--apps` and `--infra`. A change to docs, pipeline
 YAML or scripts only runs no check (ratchets still run when YAML changed). A
-path in `affected.py`'s `FORCE_FULL` list (packages/contracts, migrations,
-test setup, vitest or tsconfig config, a package.json or lockfile, the
-profile) runs everything, and so does `--full`. The units ran only their
+path in `affected.py`'s `FORCE_FULL` list (migrations, test setup, vitest or
+tsconfig config, a package.json or lockfile, the profile) or in the profile's
+`hotspots.force_full` (`profile.py hotspots "<root>" force_full`) runs everything, and so does `--full`. The units ran only their
 affected tests, so this is where the full suite runs once for the run. The
 output's second block prints each check as `run` or `skip` with the reason;
 copy the skipped ones into `VERIFY:` as `skipped (<reason>)`. When the project

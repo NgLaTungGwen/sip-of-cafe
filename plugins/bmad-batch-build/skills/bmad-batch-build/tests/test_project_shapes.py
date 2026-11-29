@@ -28,10 +28,39 @@ def load(name, file):
 profile = load("shapes_profile", "profile.py")
 
 
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def write(path, text=""):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text if isinstance(text, str) else json.dumps(text, indent=2))
+
+
+def prepared_toml(tmp, prof, shape=None):
+    """Runs prepare-worktree.sh --no-install on a repository pushed to a bare
+    origin (shape(root) fills it, else one package.json) with <prof> as its
+    profile (None: no profile), and returns the pinned bmad-build-auto.toml
+    with the worktree path replaced by <wt>."""
+    remote, root = os.path.join(tmp, "remote.git"), os.path.join(tmp, "pw")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote], check=True)
+    subprocess.run(["git", "clone", "-q", remote, root], check=True, capture_output=True)
+    (shape or (lambda r: write(os.path.join(r, "package.json"), "{}")))(root)
+    os.makedirs(os.path.join(root, "_bmad", "custom"), exist_ok=True)
+    write(os.path.join(root, ".gitignore"), "node_modules/\ndist/\n_bmad/\n.claude/\n")
+    g = ["git", "-C", root, "-c", "user.email=t@t", "-c", "user.name=t"]
+    for args in (["add", "-A"], ["commit", "-qm", "init"], ["push", "-q", "origin", "HEAD"]):
+        subprocess.run(g + args, check=True, capture_output=True)
+    if prof is not None:
+        profile.save(root, prof)
+    env = dict(os.environ, BMAD_RUNS_DIR=os.path.join(tmp, "store"), BMAD_HEAVY_DIR=os.path.join(tmp, "heavy"))
+    r = subprocess.run([shutil.which("bash"), os.path.join(SCRIPTS, "prepare-worktree.sh"), root, "u-1", "feat/u-1",
+                        "--no-install"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    wt = os.path.join(root, ".claude", "worktrees", "u-1")
+    return read(os.path.join(wt, "_bmad", "custom", "bmad-build-auto.toml")).replace(wt, "<wt>")
 
 
 class Repo(unittest.TestCase):
@@ -207,6 +236,78 @@ class Stale(Repo):
         self.assertEqual(profile.prebuild_inputs(self.root), [])
 
 
+
+class Hotspots(Repo):
+    """packages/contracts was named in affected.py, the intake rule and the
+    worker's suite text; each project's own hotspots now come from its profile."""
+
+    def migrations(self):
+        self.w("db/migrations/0001_init.sql", "select 1;\n")
+        self.w("api/vitest.config.ts", "export default {}\n")
+        self.w("tsconfig.json", "{}\n")
+
+    def test_detect_puts_shared_packages_and_migrations_in_both_and_configs_in_force_full(self):
+        self.workspace()
+        self.migrations()
+        h = self.detect()["hotspots"]
+        owned = ["packages/types/**", "packages/util/**", "db/migrations/**"]
+        self.assertEqual(h["single_owner"], owned)
+        # Two units may both touch a lockfile; it still runs everything.
+        self.assertEqual(h["force_full"], owned + ["package-lock.json", "vitest.config.*", "tsconfig*.json"])
+
+    def test_a_profile_without_hotspots_gets_the_detected_ones(self):
+        self.workspace()
+        self.migrations()
+        detected = profile.detect_hotspots(self.root)
+        self.assertEqual(profile.hotspots({"base": "main"}, self.root), detected)
+        self.assertEqual(profile.hotspots(None, self.root), detected)
+        mine = profile.hotspots({"hotspots": {"single_owner": ["schema/**"]}}, self.root)
+        self.assertEqual(mine, {"single_owner": ["schema/**"], "force_full": detected["force_full"]})
+
+    def test_the_affected_run_follows_the_profiles_force_full(self):
+        affected = load("shapes_affected", "affected.py")
+        self.w("package.json", {"name": "x", "scripts": {"test": "vitest run"}, "devDependencies": {"vitest": "2"}})
+        self.w("schema/user.ts", "1\n")
+        self.assertEqual(affected.tests(self.root, "BASE", ["schema/user.ts"])[0][2],
+                         "npx vitest run --changed BASE --passWithNoTests --reporter=dot")
+        profile.save(self.root, {"base": "main", "suite": {"dir": ".", "cmd": "npm run test"},
+                                 "hotspots": {"single_owner": [], "force_full": ["schema/**"]}})
+        out = affected.tests(self.root, "BASE", ["schema/user.ts"])
+        self.assertEqual(out, [("RUN", ".", "npm run test", "a path that forces the full suite changed: schema/user.ts")])
+
+    def test_the_intake_template_names_the_single_owner_hotspots(self):
+        self.workspace()
+        self.migrations()
+        runs = os.path.join(self.tmp, "runs")
+        write(os.path.join(self.tmp, "p.txt"), "build it\n")
+        subprocess.run(["python3", os.path.join(SCRIPTS, "intake.py"), "new", runs, "s1", "--prompt-file",
+                        os.path.join(self.tmp, "p.txt"), "--root", self.root], check=True, capture_output=True)
+        text = read(os.path.join(runs, "s1-intake.md"))
+        self.assertIn("one unit owns all changes to each single-owner hotspot: packages/types/**, packages/util/**, "
+                      "db/migrations/**>", text)
+
+    def test_show_lists_the_hotspots_and_set_corrects_them(self):
+        self.workspace()
+        profile.save(self.root, self.detect())
+        py = os.path.join(SCRIPTS, "profile.py")
+        out = subprocess.run(["python3", py, "show", self.root], capture_output=True, text=True).stdout
+        self.assertIn("hotspots, one unit owns: packages/types/**, packages/util/**", out)
+        self.assertIn("hotspots, full suite on: packages/types/**, packages/util/**, package-lock.json", out)
+        subprocess.run(["python3", py, "set", self.root, "hotspots.single_owner", '["packages/types/**"]'],
+                       check=True, capture_output=True)
+        out = subprocess.run(["python3", py, "hotspots", self.root, "single_owner"], capture_output=True, text=True).stdout
+        self.assertEqual(out.split(), ["packages/types/**"])
+
+
+    def test_the_worker_facts_name_the_projects_hotspots(self):
+        toml = prepared_toml(self.tmp, {"base": "main", "suite": {"dir": ".", "cmd": "npm run test"},
+                                        "hotspots": {"single_owner": ["schema/**"],
+                                                     "force_full": ["schema/**", "jest.config.*"]}})
+        self.assertIn("(this project's hotspots: schema/**, jest.config.*; in any project also migrations", toml)
+        self.assertIn("single-owner hotspots (schema/**)", toml)
+        self.assertNotIn("packages/contracts", toml)
+
+
 BASH = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 
@@ -246,7 +347,7 @@ class WhenChanged(Repo):
         r = subprocess.run([BASH, os.path.join(SCRIPTS, "merge-units.sh"), self.root, *extra, "u1:unit one"],
                            capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        ran = open(self.log).read().split() if os.path.exists(self.log) else []
+        ran = read(self.log).split() if os.path.exists(self.log) else []
         return r.stdout, ran
 
     def test_a_step_runs_only_when_its_paths_or_a_lockfile_changed(self):
