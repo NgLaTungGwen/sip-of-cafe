@@ -249,3 +249,27 @@ background. Workers write heartbeats beside the plan, and a background
 `straggler.py watch` returns at the first new alert, which wakes the
 orchestrator. Silent means no heartbeat for 60 min: a coder round with a long
 suite can be quiet that long, so it is a prompt to look, not a cut.
+
+## Tools: allowlist, not denylist
+
+Every agent file names its tools (`tools:`). Until 0.22.6 the worker,
+synthesis and the enhancer only blocked MCP tools (`disallowedTools:
+mcp__*`), which left them WebFetch, WebSearch and every tool a later Claude
+Code adds. The run reads untrusted transcripts, tickets, AGENTS.md and repo
+files, and a prompt injection could send code or secrets out through
+WebFetch without a Bash call for the guard to see. No role needs the web:
+CI logs, tickets and PRs come through `gh` and `az` in Bash.
+
+The lists keep what waiting needs. bg.sh runs in Bash, a background
+command's output file is read with Read, and subagents are launched with
+Agent; with fork mode on or off, a worker restricted to these ran a
+background command and a subagent and waited for both through bg.sh with
+no denial (Claude Code 2.1.332). It needs no TaskStop, Monitor or
+SendMessage: subagent prompts forbid the first two, and fix rounds start a
+fresh implementation subagent rather than resuming one. PowerShell stays:
+on Windows without Git Bash it is the only shell tool, and the commands
+reach bash through `ps-bash.sh`. A name the running Claude Code doesn't have
+(PowerShell on Linux, Grep and Glob in builds without them) is ignored.
+
+The lists bind only the agent itself. A general-purpose reviewer it
+launches has that agent type's own tools.

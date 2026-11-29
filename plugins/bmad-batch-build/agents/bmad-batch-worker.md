@@ -3,7 +3,7 @@ name: bmad-batch-worker
 description: Runs bmad-build-auto for one unit of a bmad-batch-build run, inside that unit's worktree. Dispatched only by the bmad-batch-build orchestrator.
 model: sonnet
 maxTurns: 300
-disallowedTools: mcp__*
+tools: Read, Grep, Glob, Bash, PowerShell, Write, Edit, Agent
 experimental:
   cacheTtl: 1h
 ---

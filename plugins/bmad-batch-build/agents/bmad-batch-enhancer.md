@@ -3,7 +3,7 @@ name: bmad-batch-enhancer
 description: After a bmad-batch-build run, reads the run journal and drafts one tested fix to the skill itself on a branch, for the user to ship. Dispatched only by the bmad-batch-build orchestrator.
 model: sonnet
 maxTurns: 150
-disallowedTools: mcp__*
+tools: Read, Grep, Glob, Bash, PowerShell, Write, Edit
 experimental:
   cacheTtl: 1h
 ---

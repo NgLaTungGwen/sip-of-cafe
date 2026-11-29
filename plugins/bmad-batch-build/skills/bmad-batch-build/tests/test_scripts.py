@@ -2224,21 +2224,41 @@ class AgentFiles(unittest.TestCase):
         self.assertIn('intake.py" scenarios-set "<runs>/<slug>-intake.md"', launch)
         self.assertLess(skill.index("**Holdout scenarios come from a second reader.**"), skill.index("**Fill the intake**"))
 
-    def test_no_agent_gets_the_session_connectors(self):
-        # The run reads untrusted transcripts, tickets and code: no run agent
-        # inherits the session's MCP tools, and the planner, which only
-        # writes a spec, gets a fixed list.
+    # Tools beyond the shell, file and agent tools that a run agent may list,
+    # as {agent: {tool: reason}}. Empty: no role needs the web or a connector
+    # (CI logs and tickets come through gh and az in Bash).
+    EXTRA_TOOLS = {}
+    # What each role needs to wait for its background commands and subagents
+    # (bg.sh): Bash to run bg.sh, PowerShell to pipe it to ps-bash.sh where
+    # Windows has no Bash tool, Read for a background command's output file,
+    # and Agent for the subagents it waits on.
+    WAIT_TOOLS = {"bmad-batch-worker": {"Bash", "PowerShell", "Read", "Agent"},
+                  "bmad-batch-synthesis": {"Bash", "PowerShell", "Read", "Agent"},
+                  "bmad-batch-enhancer": {"Bash", "PowerShell", "Read"}}
+
+    def test_every_agent_has_an_allowlist_without_the_web_or_connectors(self):
+        # The run reads untrusted transcripts, tickets and code. A denylist
+        # lets in every tool Claude Code adds later, and WebFetch or WebSearch
+        # can send code out without touching Bash, where the guard looks.
         skill_agents = os.path.join(SKILL_DIR, "agents")
+        listed = {}
         for n in self.names(skill_agents):
             head = open(os.path.join(skill_agents, n + ".md"), encoding="utf-8").read().split("---", 2)[1]
+            self.assertNotRegex(head, r"(?m)^disallowedTools:", n)
             tools = re.search(r"^tools: (.+)$", head, re.M)
-            if tools:
-                self.assertNotIn("mcp__", tools.group(1), n)
-            else:
-                self.assertRegex(head, r"(?m)^disallowedTools: .*mcp__\*", n)
-        planner = open(os.path.join(skill_agents, "bmad-batch-planner.md"), encoding="utf-8").read()
-        self.assertRegex(planner, r"(?m)^tools: Read, Grep, Glob, Bash, Write, Edit, Agent$")
-
+            self.assertIsNotNone(tools, n)
+            listed[n] = {t.strip() for t in tools.group(1).split(",")}
+            risky = {t for t in listed[n] if t in ("WebFetch", "WebSearch") or t.startswith("mcp__")}
+            self.assertEqual(risky - set(self.EXTRA_TOOLS.get(n, {})), set(), n)
+        for n, need in self.WAIT_TOOLS.items():
+            self.assertEqual(need - listed[n], set(), n)
+        # A Windows session without Git Bash has only PowerShell: every agent
+        # that runs shell commands needs it too (the coder's prompt says so).
+        for n, tools in listed.items():
+            if "Bash" in tools:
+                self.assertIn("PowerShell", tools, n)
+        self.assertEqual(listed["bmad-batch-planner"],
+                         {"Read", "Grep", "Glob", "Bash", "PowerShell", "Write", "Edit", "Agent"})
 
 def bash_path():
     return os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
