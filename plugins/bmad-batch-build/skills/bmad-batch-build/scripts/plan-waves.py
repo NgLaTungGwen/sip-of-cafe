@@ -77,23 +77,28 @@ and at least 1; the plan's "parallel cap" line says which limit applied.
 Unit minutes. With "items", a unit takes its project's fixed cost (40 min
 until estimate.py measures it from the repository's installs and test runs in
 events.jsonl) plus its kind's minutes per item (finding 2.2, ac 10, bug 8,
-refactor 5 until measured; from 8 measured units with items on, the project's
-own base and rates, fitted by median slopes), plus 30 min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
-units of 21 to 46 findings took 85 to 140 min; one with 64 findings and a
-6500-line file took 315). Without items, its size: S 50, M 100, L 160. Every
-number is blended with recorded runs (~/.claude/bmad-batch-runs/runs.jsonl,
-each row's unit_minutes) from the first measurement on: (n x measured median +
-3 x prior) / (n + 3), first over all projects, then over this project's own
-runs (--project, else the folder name of --root).
+refactor 5 until measured), plus 30 min per 1000 lines of every file over 2500
+lines (sonar-zero-5, 2026-11-07: units of 21 to 46 findings took 85 to 140
+min; one with 64 findings and a 6500-line file took 315). Without items, its
+size: S 50, M 100, L 160. Only this project's own recorded units
+(~/.claude/bmad-batch-runs/runs.jsonl, each row's unit_minutes; --project,
+else the folder name of --root) train its numbers, from the first one on:
+(n x measured median + 3 x prior) / (n + 3). From 8 units with items on, its
+base and rates are fitted by median slopes. Other projects with the same
+profile stack (package manager, suite command, test runner; stored in
+models/<project>.json in the run store) move a kind's prior by their units of
+that kind, counting as at most 3 units; any other project counts for nothing.
 
 A single number hides the tail, so every estimate also comes with a p80. Once
-5 recorded runs of the chosen mode had workers, it is the estimate times the
-ceil((n+1) x 0.8)-th smallest of their active minutes (wall minus user wait)
-over estimate, at most 5x; the units' p80s use the same factor. Until then,
-unit times scaled by the measured p80/p50 ratio of recorded units (1.6 until
-there are 5), run through the same schedule. sonar-zero-5 was estimated at 6 h
-and took 13.4 h. Each unit gets a budget, twice its estimate, at least 60 min
-over it and 30 min past its p80; straggler.py compares a running unit with it.
+5 recorded runs of this project in the chosen mode had workers, it is the
+estimate times the ceil((n+1) x 0.8)-th smallest of their active minutes
+(wall minus user wait) over estimate, at most 5x; the units' p80s use the
+same factor. Until then, unit times scaled by the order statistic of the
+project's units over what the model says of them (2.5 until measured, the
+prior they are blended with), run through the same schedule. sonar-zero-5 was
+estimated at 6 h and took 13.4 h. Each unit gets a budget, twice its
+estimate, at least 60 min over it and 30 min past its p80; straggler.py
+compares a running unit with it.
 
 Every estimate has a confidence state, from this project's measured units:
 cold (fewer than 3: p80 2.5x, budgets are notes and never cut a unit, the
@@ -149,6 +154,7 @@ when recorded, else today's model) and says whether the estimates run low,
 then whole runs per mode: active minutes over the estimate, for runs that had
 workers.
 """
+import datetime as dt
 import json
 import math
 import os
@@ -156,8 +162,9 @@ import re
 import statistics
 import sys
 
-from estimate import (COLD_UNITS, DEFAULT, SPREAD_CAP, calibration, command_minutes, file_lines, fixed_cost,
-                      is_suite, kind_of, quantile, read_jsonl, read_profile, samples_of, size_key, unit_minutes)
+from estimate import (COLD_UNITS, DEFAULT, DEFAULT_KIND, SPREAD_CAP, calibration, command_minutes, file_lines,
+                      fixed_cost, is_suite, kind_of, load_model, order_stat, read_jsonl, read_profile, samples_of,
+                      save_model, size_key, stack_of, stacks, unit_minutes)
 
 WARM = 10        # saved per lane unit after the first
 MERGE = 50       # a parallel wave's merge and verify
@@ -187,12 +194,9 @@ def budget(minutes, p80=None, state=None):
     return round(b * WARMING_MARGIN) if state == "warming" else b
 
 
-def order_stat(values, q=0.8):
-    """The ceil((n+1) q)-th smallest value: a p80 that n samples cover with
-    80% confidence for the next one (conformal quantile). For n up to 8 that
-    is the largest value."""
+def quantile(values, q):
     s = sorted(values)
-    return s[min(math.ceil((len(s) + 1) * q), len(s)) - 1]
+    return s[max(math.ceil(q * len(s)) - 1, 0)]
 
 
 def run_ratios(rows, project=None):
@@ -213,11 +217,11 @@ def run_ratios(rows, project=None):
     return out
 
 
-def mode_spread(mode, rows, fallback):
-    """The p80 factor for a run of this mode: the order statistic of its
-    recorded actual/estimate ratios once there are MIN_RATIOS of them, else
-    the unit spread. Returns (factor, source)."""
-    got = run_ratios(rows).get(mode, [])
+def mode_spread(mode, rows, fallback, project=None):
+    """The p80 factor for a run of this mode: the order statistic of the
+    project's recorded actual/estimate ratios once there are MIN_RATIOS of
+    them, else the unit spread. Returns (factor, source)."""
+    got = run_ratios(rows, project).get(mode, [])
     if len(got) < MIN_RATIOS:
         return fallback, f"unit spread ({len(got)} {mode} run(s) recorded, {MIN_RATIOS} needed)"
     q = min(max(order_stat(got), 1.0), SPREAD_CAP)
@@ -747,8 +751,17 @@ def main(args):
     root = opt(args, "--root")
     project = opt(args, "--project") or (os.path.basename(os.path.normpath(root)) if root else None)
     rows = read_jsonl("runs.jsonl")
-    fixed, fixed_src = fixed_cost(root, read_profile(root))
-    model = calibration(project, rows, fixed)
+    prof = read_profile(root)
+    stored = load_model(project) if project else {}
+    fingerprint = (prof or {}).get("fingerprint")
+    # A changed profile (re-detected after PROFILE stale) re-measures the
+    # fixed cost from the commands logged since.
+    since = stored.get("fixed_since")
+    if stored and stored.get("fingerprint") != fingerprint:
+        since = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    fixed, fixed_src = fixed_cost(root, prof, since=since)
+    stack = stack_of(prof)
+    model = calibration(project, rows, fixed, stack, stacks())
     state = model["state"]
     others = other_active_runs()
     if "--max-parallel" in args:
@@ -772,7 +785,7 @@ def main(args):
                       spread=model["spread"] if state == "calibrated" else None)
         # The p80 of a mode with enough recorded runs is their order statistic;
         # until then the unit spread, run through the same schedule.
-        spread, spread_src = mode_spread(result["mode"], rows, model["spread"])
+        spread, spread_src = mode_spread(result["mode"], rows, model["spread"], project)
         t80 = {i: round(m * spread) for i, m in t.items()}
     if spread_src.startswith("order"):
         p80 = round(result["estimate"] * spread)
@@ -783,10 +796,11 @@ def main(args):
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
         print(f"wave {i}: units {', '.join(map(str, w['units']))} — {w['run']}, ≈{w['minutes']} min")
-    print("unit minutes: " + ", ".join(f"{s} {model['size'][s]} ({model['source'][s]})" for s in DEFAULT)
+    kinds = sorted({u["kind"] for u in units})
+    print("unit minutes: " + "; ".join(f"{k} " + ", ".join(f"{s} {model['size'][k][s]} ({model['size_source'][k][s]})"
+                                                          for s in DEFAULT) for k in kinds)
           + f"; before the first item {model['base']} ({model['base_source']}; {fixed_src}); per item "
-          + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})"
-                      for k in sorted({u["kind"] for u in units}))
+          + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})" for k in kinds)
           + f"; p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
     print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'})"
           + ("; budgets are only notes, no unit is cut" if not cut else ""))
@@ -817,7 +831,7 @@ def main(args):
         print(f"Planner: sonnet for unit {', '.join(on_sonnet)} (S, low risk; profile sonnet_planner); "
               "opus for the rest.")
     data.update({"waves": result["waves"], "mode": result["mode"], "estimate": result["estimate"],
-                 "estimate_p80": p80, "unit_minutes_used": model["size"], "advice": advice, "split": split,
+                 "estimate_p80": p80, "unit_minutes_used": model["size"][DEFAULT_KIND], "advice": advice, "split": split,
                  "critical_path": {"units": path_ids, "minutes": path_min}, "stragglers": risks,
                  "confidence": {"state": state, "measured": model["measured"], "project": project},
                  "unit_estimates": {str(u["id"]): {"p50": t[u["id"]], "p80": t80[u["id"]],
@@ -826,6 +840,10 @@ def main(args):
                                     for u in units}})
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
+    if project:
+        save_model(project, {"stack": stack, "fingerprint": fingerprint, "fixed_since": since, "state": state,
+                             "measured": model["measured"],
+                             "updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
     return 0
 
 

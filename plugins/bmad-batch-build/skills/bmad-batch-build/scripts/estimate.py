@@ -24,7 +24,7 @@ FIT_MIN = 8          # a project's measured units with items before its own base
 FIT_WINDOW = 60      # the latest such units a fit uses: recent, and the pairwise slopes stay cheap
 BIG_FILE = 2500      # lines
 BIG_FILE_MIN = 30    # minutes per 1000 lines over BIG_FILE (6500 lines -> 315 min at 64 items)
-SPREAD = 1.6         # p80 / p50 until there are measured units
+POOL_WEIGHT = 3      # the most units a similar project's values count for: a weak prior, at most half
 COLD_UNITS = 3       # measured units of a project before its estimates may cut a unit (below: cold)
 CALIBRATED_UNITS = 10  # more measured units than this, and beating the baseline, make a project calibrated
 COLD_SPREAD = 2.5    # p80 / p50 of a cold project: nothing of it is measured yet
@@ -116,6 +116,73 @@ def read_profile(root):
     return prof if isinstance(prof, dict) else None
 
 
+RUNNER_WORDS = {"npx", "bunx", "pnpm", "yarn", "npm", "exec", "run", "dlx", "--"}  # not the test runner itself
+
+
+def stack_of(prof):
+    """What makes two projects similar, from the profile: the package manager
+    (the first install command's first word), the full-suite command and the
+    test runner (the targeted test command's first word that is not a
+    launcher). None without a profile; a field it lacks is None."""
+    if not prof:
+        return None
+    install = prof.get("install") if isinstance(prof.get("install"), list) else []
+    first = install[0] if install and isinstance(install[0], dict) else {}
+    suite = prof.get("suite") if isinstance(prof.get("suite"), dict) else {}
+    targeted = prof.get("targeted") if isinstance(prof.get("targeted"), dict) else {}
+    words = str(targeted.get("test") or "").split()
+    return {"pm": (str(first.get("cmd") or "").split() or [None])[0],
+            "suite": " ".join(str(suite.get("cmd") or "").split()) or None,
+            "runner": next((w for w in words if w.lower() not in RUNNER_WORDS), None)}
+
+
+def similar(a, b):
+    """True when two stacks name the same package manager, suite command and
+    test runner, all known. A missing stack or field is never similar."""
+    return isinstance(a, dict) and isinstance(b, dict) and all(
+        a.get(k) and a.get(k) == b.get(k) for k in ("pm", "suite", "runner"))
+
+
+def model_path(project):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(project)) or "_"
+    return os.path.join(store(), "models", safe + ".json")
+
+
+def load_model(project):
+    """The stored model of a project (models/<project>.json in the run store),
+    or {} when there is none or it is not readable."""
+    try:
+        with open(model_path(project), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and data.get("project") == project else {}
+
+
+def save_model(project, data):
+    path = model_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(dict(data, project=project), fh, indent=2)
+    os.replace(tmp, path)
+
+
+def stacks():
+    """{project: stack} of every stored project model."""
+    out = {}
+    folder = os.path.join(store(), "models")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("project"):
+            out[data["project"]] = data.get("stack")
+    return out
+
+
 def norm_path(p):
     """A path to compare: forward slashes, lower case, no trailing slash, and a
     Git Bash /c/... drive written as c:/..."""
@@ -143,15 +210,18 @@ def is_suite(e):
     return bool(SUITE.search(str(e.get("cmd") or "")))
 
 
-def fixed_cost(root, prof=None, events=None):
+def fixed_cost(root, prof=None, events=None, since=None):
     """(minutes, source): what every unit of this repository pays before its
     first item, measured from its latest FIXED_RECENT installs and test runs
-    in the heavy-command log: install + VERIFY_ROUNDS x suite + PLAN_MIN.
+    in the heavy-command log (those that ended at or after since, an ISO time,
+    when the profile changed): install + VERIFY_ROUNDS x suite + PLAN_MIN.
     (None, why) until they are measured; a profile with no install (or no
     suite) needs no measurement of it."""
     if not root:
         return None, "no --root"
     events = read_jsonl("events.jsonl") if events is None else events
+    if since:
+        events = [e for e in events if isinstance(e, dict) and str(e.get("end") or "") >= since]
     inst = command_minutes(root, lambda e: e.get("tool") == INSTALL_TOOL, events)[-FIXED_RECENT:]
     suite = command_minutes(root, is_suite, events)[-FIXED_RECENT:]
     prof = prof or {}
@@ -170,11 +240,6 @@ def blend(prior, got):
     if not got:
         return prior
     return (len(got) * statistics.median(got) + K * prior) / (len(got) + K)
-
-
-def quantile(values, q):
-    s = sorted(values)
-    return s[max(math.ceil(q * len(s)) - 1, 0)]
 
 
 def kind_of(u):
@@ -206,12 +271,26 @@ def fit(samples):
     return max(base, 0), rate
 
 
-def calibration(project=None, rows=None, fixed=None):
-    """The model of unit minutes: size minutes, the minutes before the first
-    item (the measured fixed cost when there is one), minutes per item of
-    each kind, p80/p50 and the project's confidence state."""
+def pooled(prior, got):
+    """A prior moved by similar projects' values: they count as at most
+    POOL_WEIGHT units, so they can move it no more than half way."""
+    if not got:
+        return prior
+    w = min(len(got), POOL_WEIGHT)
+    return (w * statistics.median(got) + K * prior) / (w + K)
+
+
+def calibration(project=None, rows=None, fixed=None, stack=None, stacks=None):
+    """The model of one project's unit minutes: size minutes and minutes per
+    item of each kind, the minutes before the first item (the measured fixed
+    cost when there is one, fitted once there are FIT_MIN units), p80/p50
+    and the project's confidence state. Only this project's own units train
+    it; other projects whose profile stack is the same (stacks maps project
+    -> stack, stack is this one's) give its kinds a weak prior, each kind
+    only from units of the same kind."""
     samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
     mine = [s for s in samples if project and s["project"] == project]
+    pool = [s for s in samples if s["project"] != project and similar(stack, (stacks or {}).get(s["project"]))]
     base, base_source = (fixed, "measured fixed cost") if fixed else (BASE_ITEMS, "default")
     fitted = {}
     with_items = [s for s in mine if s["items"]][-FIT_WINDOW:]
@@ -219,12 +298,17 @@ def calibration(project=None, rows=None, fixed=None):
         fit_base, fitted = fit(with_items)
         if fitted:
             base, base_source = round(fit_base), f"fitted to {len(with_items)} units of {project}"
-    size, source = {}, {}
-    for name, default in DEFAULT.items():
-        g = [s["min"] for s in samples if s["size"] == name]
-        p = [s["min"] for s in mine if s["size"] == name]
-        size[name] = round(blend(blend(default, g), p))
-        source[name] = "default" if not g else f"measured n={len(g)}" + (f", {len(p)} in {project}" if p else "")
+
+    def source(g, p):
+        return ", ".join([f"{len(p)} in {project}"] * bool(p) + [f"{len(g)} similar"] * bool(g)) or "default"
+    size, size_source = {}, {}
+    for kind in KIND_RATE:
+        size[kind], size_source[kind] = {}, {}
+        for name, default in DEFAULT.items():
+            g = [s["min"] for s in pool if s["size"] == name and s["kind"] == kind]
+            p = [s["min"] for s in mine if s["size"] == name]
+            size[kind][name] = round(blend(pooled(default, g), p))
+            size_source[kind][name] = source(g, p)
 
     def rates(group, kind):
         return [(s["min"] - base) / s["items"] for s in group if s["items"] and s["kind"] == kind]
@@ -233,24 +317,26 @@ def calibration(project=None, rows=None, fixed=None):
         if kind in fitted:
             rate[kind], rate_source[kind] = fitted[kind], base_source
             continue
-        g, p = rates(samples, kind), rates(mine, kind)
-        rate[kind] = max(blend(blend(prior, g), p), RATE_FLOOR)
-        rate_source[kind] = f"measured n={len(g)}" if g else "default"
-    ratios = []
-    for name in DEFAULT:
-        got = [s["min"] for s in samples if s["size"] == name]
-        if len(got) >= 3:
-            m = statistics.median(got)
-            ratios += [x / m for x in got]
-    state = confidence(mine)
-    spread = COLD_SPREAD if state == "cold" else SPREAD
-    if state != "cold" and len(ratios) >= 5:
-        q = min(max(quantile(ratios, 0.8), 1.2), SPREAD_CAP)
-        spread = (len(ratios) * q + K * SPREAD) / (len(ratios) + K)
-    return {"size": size, "source": source, "base": base, "base_source": base_source, "rate": rate,
-            "rate_source": rate_source,
-            "spread": round(spread, 2),
-            "units": len(samples), "state": state, "measured": len(mine)}
+        g, p = rates(pool, kind), rates(mine, kind)
+        rate[kind] = max(blend(pooled(prior, g), p), RATE_FLOOR)
+        rate_source[kind] = source(g, p)
+    model = {"size": size, "size_source": size_source, "base": base, "base_source": base_source, "rate": rate,
+             "rate_source": rate_source, "state": confidence(mine), "measured": len(mine)}
+    model["spread"] = COLD_SPREAD
+    if model["state"] != "cold":
+        # How far this project's units ran past what the model says of them.
+        ratios = [s["min"] / unit_minutes(s, model) for s in mine]
+        q = min(max(order_stat(ratios), 1.2), SPREAD_CAP)
+        model["spread"] = round((len(ratios) * q + K * COLD_SPREAD) / (len(ratios) + K), 2)
+    return model
+
+
+def order_stat(values, q=0.8):
+    """The ceil((n+1) q)-th smallest value: a p80 that n samples cover with
+    80% confidence for the next one (conformal quantile). For n up to 8 that
+    is the largest value."""
+    s = sorted(values)
+    return s[min(math.ceil((len(s) + 1) * q), len(s)) - 1]
 
 
 def file_lines(root, path):
@@ -266,7 +352,7 @@ def unit_minutes(u, model, root=None):
     them, else from its size."""
     items = u.get("items") or 0
     if items <= 0:
-        return model["size"][size_key(u)]
+        return model["size"][kind_of(u)][size_key(u)]
     t = model["base"] + model["rate"][kind_of(u)] * items
     if root:
         for f in u.get("files") or []:

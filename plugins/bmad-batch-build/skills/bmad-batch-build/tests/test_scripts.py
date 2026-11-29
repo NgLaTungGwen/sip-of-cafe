@@ -162,16 +162,17 @@ class PlanEstimates(unittest.TestCase):
 
     def test_one_measurement_already_moves_the_estimate(self):
         rows = [{"project": "a", "unit_minutes": [{"id": 1, "size": "M", "min": 300}]}]
-        m = self.model(rows)
-        self.assertEqual(m["size"]["M"], 150)        # (1 x 300 + 3 x 100) / 4
-        self.assertEqual(m["size"]["S"], 50)
-        self.assertIn("measured n=1", m["source"]["M"])
+        m = est.calibration("a", rows)
+        self.assertEqual(m["size"]["ac"]["M"], 150)        # (1 x 300 + 3 x 100) / 4
+        self.assertEqual(m["size"]["ac"]["S"], 50)
+        self.assertEqual(m["size_source"]["ac"]["M"], "1 in a")
 
-    def test_a_projects_own_runs_count_on_top_of_all_runs(self):
+    def test_a_projects_own_runs_train_its_model_and_no_other(self):
         rows = [{"project": "big", "unit_minutes": [{"id": i, "size": "M", "min": 300}]} for i in range(3)] + \
                [{"project": "small", "unit_minutes": [{"id": 9, "size": "M", "min": 40}]}]
         a, b = est.calibration("big", rows), est.calibration("small", rows)
-        self.assertGreater(a["size"]["M"], b["size"]["M"])
+        self.assertEqual(a["size"]["ac"]["M"], 200)        # (3 x 300 + 3 x 100) / 6
+        self.assertEqual(b["size"]["ac"]["M"], 85)         # (1 x 40 + 3 x 100) / 4: big's runs count for nothing
 
     def test_minutes_per_item_are_learned(self):
         rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 5 * 20, "items": 20,
@@ -182,7 +183,7 @@ class PlanEstimates(unittest.TestCase):
         self.assertEqual(self.model()["spread"], est.COLD_SPREAD)  # nothing measured: cold
         rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "M", "min": m} for i, m in
                                                    enumerate([100, 100, 100, 100, 100, 400, 400, 400], 1)]}]
-        self.assertGreater(est.calibration("a", rows)["spread"], est.SPREAD)
+        self.assertGreater(est.calibration("a", rows)["spread"], est.COLD_SPREAD)
 
     def test_a_budget_is_twice_the_estimate_and_at_least_an_hour_over(self):
         self.assertEqual((waves.budget(200), waves.budget(20)), (400, 80))

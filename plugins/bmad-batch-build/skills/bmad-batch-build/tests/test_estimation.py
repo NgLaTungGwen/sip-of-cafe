@@ -290,6 +290,111 @@ class LearnTheBase(unittest.TestCase):
         self.assertGreaterEqual(base, 0)
 
 
+NPM = {"install": [{"dir": ".", "cmd": "npm ci --no-audit"}], "suite": {"dir": ".", "cmd": "npm run test"},
+       "targeted": {"dir": ".", "test": "npx vitest run <files> --reporter=dot"}}
+BUN = {"install": [{"dir": ".", "cmd": "bun install --frozen-lockfile"}], "suite": {"dir": ".", "cmd": "bun test"},
+       "targeted": {"dir": ".", "test": "bun test <files>"}}
+
+
+def write_profile(root, prof):
+    os.makedirs(os.path.join(root, ".claude"), exist_ok=True)
+    with open(os.path.join(root, ".claude", "bmad-batch-project.json"), "w", encoding="utf-8") as f:
+        json.dump(prof, f)
+
+
+class SimilarProjects(unittest.TestCase):
+    """AC-3: another project's runs are at most a weak prior, and nothing when
+    its stack or the work kind differs."""
+    sonar_findings = item_units("sonar", "finding", 40, 2.2, [20] * 6 + [30] * 6)
+    sonar_acs = item_units("sonar", "ac", 40, 2, [20] * 12)
+
+    def model(self, rows, stack, sonar_stack):
+        return est.calibration("feature", [rows], stack=est.stack_of(stack), stacks={"sonar": est.stack_of(sonar_stack)})
+
+    def test_another_stack_contributes_nothing(self):
+        alone = est.calibration("feature", [], stack=est.stack_of(BUN))
+        got = self.model(self.sonar_acs, BUN, NPM)
+        self.assertEqual((got["rate"], got["size"]), (alone["rate"], alone["size"]))
+        self.assertEqual(got["rate_source"]["ac"], "default")
+
+    def test_another_kind_contributes_nothing(self):
+        got = self.model(self.sonar_findings, NPM, NPM)
+        self.assertEqual(got["rate"]["ac"], est.KIND_RATE["ac"])
+        self.assertEqual(got["size"]["ac"], est.DEFAULT)
+
+    def test_a_similar_project_is_only_a_weak_prior(self):
+        got = self.model(self.sonar_acs, NPM, NPM)
+        prior, theirs = est.KIND_RATE["ac"], 2
+        # Twelve units of theirs count as POOL_WEIGHT, no more than half way.
+        self.assertEqual(got["rate"]["ac"], (est.POOL_WEIGHT * theirs + est.K * prior) / (est.POOL_WEIGHT + est.K))
+        self.assertGreaterEqual(got["rate"]["ac"], (prior + theirs) / 2)
+        self.assertEqual(got["rate_source"]["ac"], "12 similar")
+        self.assertEqual(got["state"], "cold")                    # their units are not this project's
+
+    def test_the_stack_comes_from_the_profile_and_unknown_is_never_similar(self):
+        self.assertEqual(est.stack_of(NPM), {"pm": "npm", "suite": "npm run test", "runner": "vitest"})
+        self.assertEqual(est.stack_of(BUN)["runner"], "bun")
+        self.assertIsNone(est.stack_of(None))
+        self.assertTrue(est.similar(est.stack_of(NPM), est.stack_of(dict(NPM, suite={"cmd": "npm  run   test"}))))
+        self.assertFalse(est.similar(est.stack_of(NPM), est.stack_of(BUN)))
+        no_suite = est.stack_of(dict(NPM, suite=None))
+        self.assertFalse(est.similar(no_suite, no_suite))
+        self.assertFalse(est.similar(None, None))
+        self.assertIsNone(est.stack_of({"install": "npm ci", "targeted": ["x"]})["pm"])  # garbage shapes
+
+    def test_plan_waves_stores_each_projects_stack_and_pools_by_it(self):
+        store = tempfile.mkdtemp()
+        sonar, feature = os.path.join(store, "sonar"), os.path.join(store, "feature")
+        write_profile(sonar, NPM)
+        write_profile(feature, NPM)
+        write_jsonl(os.path.join(store, "runs.jsonl"), [self.sonar_acs])
+        plan_script(store, sonar, [unit(1, items=4)])
+        with open(os.path.join(store, "models", "sonar.json"), encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual((saved["project"], saved["stack"]["runner"], saved["state"]), ("sonar", "vitest", "warming"))
+        out, _, _ = plan_script(store, feature, [unit(1, items=4)])
+        self.assertIn("per item ac 6.0 (12 similar)", out)
+        write_profile(feature, BUN)
+        out, _, _ = plan_script(store, feature, [unit(1, items=4)])
+        self.assertIn("per item ac 10.0 (default)", out)
+
+    def test_a_changed_profile_re_measures_the_fixed_cost(self):
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "shop")
+        write_profile(root, dict(NPM, fingerprint="before"))
+        old = [dict(e, end="2026-01-01T00:00:00+00:00") for e in events_for(root, 30, 30)]
+        write_jsonl(os.path.join(store, "events.jsonl"), old)
+        out, _, _ = plan_script(store, root, [unit(1, items=1)])
+        self.assertIn("before the first item 110 (measured", out)
+        write_profile(root, dict(NPM, fingerprint="after"))
+        out, _, _ = plan_script(store, root, [unit(1, items=1)])
+        self.assertIn("before the first item 40 (default; no install measured", out)
+        new = [dict(e, end="9999-01-01T00:00:00+00:00") for e in events_for(root, 5, 5)]
+        write_jsonl(os.path.join(store, "events.jsonl"), old + new)
+        out, _, _ = plan_script(store, root, [unit(1, items=1)])
+        self.assertIn("before the first item 35 (measured", out)
+
+    def test_whole_run_p80s_come_from_this_projects_runs_only(self):
+        runs = [{"project": "p", "mode": "Mode: lane (≈100 min; x)", "min_wall": r, "workers": 1}
+                for r in (100, 120, 150, 200, 300)]
+        self.assertEqual(waves.mode_spread("lane", runs, 1.9, "p")[0], 3.0)
+        self.assertEqual(waves.mode_spread("lane", runs, 1.9, "q")[0], 1.9)
+
+    def test_a_model_file_of_another_project_or_garbage_is_ignored(self):
+        store = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": store}):
+            os.makedirs(os.path.join(store, "models"))
+            with open(os.path.join(store, "models", "a.json"), "w") as f:
+                f.write("{not json")
+            with open(os.path.join(store, "models", "b.json"), "w") as f:
+                json.dump({"project": "c", "stack": None}, f)
+            self.assertEqual(est.load_model("a"), {})
+            self.assertEqual(est.load_model("b"), {})
+            self.assertEqual(est.stacks(), {"c": None})
+            est.save_model("we/ird:name", {"stack": None})
+            self.assertEqual(est.load_model("we/ird:name")["project"], "we/ird:name")
+
+
 class OldRows(unittest.TestCase):
     def test_rows_that_are_not_well_formed_are_skipped(self):
         rows = ["garbage", {"unit_minutes": "x"}, {"project": "p", "unit_minutes": [
