@@ -1047,12 +1047,12 @@ def estimate_state(slug, root):
 def unit_minutes(row, slug, root):
     """Each unit's size and worker minutes, from the run's plan file, so
     plan-waves.py can calibrate its model from real runs
-    (items, kind, its minutes per phase and its own estimate ride along, for
-    the accuracy check). A worker is matched to
-    its unit by the `Unit: <n>` line of its prompt, or else by its worktree
-    name, <slug>-<n>; a lane worker without the line can't be matched. When a
-    unit was dispatched twice, the last worker counts. Returns None without a
-    plan file."""
+    (items, kind, its minutes per phase, its own estimate and its big-file
+    lines ride along, for the accuracy check and the big-file rate). A worker
+    is matched to its unit by the `Unit: <n>` line of its prompt, or else by
+    its worktree name, <slug>-<n>; a lane worker without the line can't be
+    matched. When a unit was dispatched twice, the last worker counts.
+    Returns None without a plan file."""
     plan = read_plan(root, slug)
     if plan is None:
         return None
@@ -1077,6 +1077,11 @@ def unit_minutes(row, slug, root):
                 by_unit[unit]["phases"] = s["phases"]
             if (est.get(str(unit)) or {}).get("p50"):
                 by_unit[unit]["est"] = est[str(unit)]["p50"]
+            # Lines over estimate.BIG_FILE in its files when planned: what the
+            # big-file rate is learned from (absent in a plan from before 0.23.1
+            # or without --root: unknown, so left out rather than written as 0).
+            if isinstance((est.get(str(unit)) or {}).get("big_lines"), int):
+                by_unit[unit]["big_lines"] = est[str(unit)]["big_lines"]
     return [by_unit[k] for k in sorted(by_unit)] or None
 
 

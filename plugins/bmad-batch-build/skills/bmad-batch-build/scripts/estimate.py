@@ -377,6 +377,14 @@ def file_lines(root, path):
         return 0
 
 
+def big_lines(u, root):
+    """The lines beyond BIG_FILE summed over the unit's files under root (each
+    file once), or None without a root: unknown, not 0."""
+    if not root:
+        return None
+    return sum(max(file_lines(root, f) - BIG_FILE, 0) for f in dict.fromkeys(u.get("files") or []))
+
+
 def unit_minutes(u, model, root=None):
     """A unit's expected minutes: from its items (and big files) when it has
     them, else from its size."""
@@ -384,11 +392,7 @@ def unit_minutes(u, model, root=None):
     if items <= 0:
         return model["size"][kind_of(u)][size_key(u)]
     t = model["base"] + model["rate"][kind_of(u)] * items
-    if root:
-        for f in u.get("files") or []:
-            n = file_lines(root, f)
-            if n > BIG_FILE:
-                t += BIG_FILE_MIN * (n - BIG_FILE) / 1000
+    t += BIG_FILE_MIN * (big_lines(u, root) or 0) / 1000
     return max(30, round(t))
 
 

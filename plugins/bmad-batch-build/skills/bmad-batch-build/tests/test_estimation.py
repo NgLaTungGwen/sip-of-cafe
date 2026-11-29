@@ -620,6 +620,49 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(straggler.read_beats(path), [])
 
 
+class BigFiles(unittest.TestCase):
+    """The big-file term: each unit's lines over BIG_FILE are recorded with its
+    minutes, so a project's own rate can be learned from them."""
+
+    def test_the_plan_and_the_recorded_unit_carry_big_lines(self):
+        """AC-5: a new runs.jsonl unit record carries big_lines, the lines over
+        BIG_FILE across its files as planned (each file once); a plan from
+        before has none, and none is recorded rather than a made-up 0."""
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "app")
+        os.makedirs(root)
+        for name, n in (("big.ts", 6500), ("small.ts", 100)):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                f.write("x\n" * n)
+        _, saved, _ = plan_script(store, root, [unit(1, items=5, files=["big.ts", "small.ts", "big.ts"]),
+                                                unit(2, items=5, files=["small.ts"])])
+        self.assertEqual(saved["unit_estimates"]["1"]["big_lines"], 6500 - est.BIG_FILE)
+        self.assertEqual(saved["unit_estimates"]["2"]["big_lines"], 0)
+        # Without --root no file can be read: big_lines is unknown, so left out.
+        bare = os.path.join(store, "bare-plan.json")
+        with open(bare, "w", encoding="utf-8") as f:
+            json.dump({"units": [unit(1, items=5, files=["big.ts"])]}, f)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), bare, "--project", "app"],
+                           capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, BMAD_RUNS_DIR=store))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(bare, encoding="utf-8") as f:
+            self.assertNotIn("big_lines", json.load(f)["unit_estimates"]["1"])
+        cost = load("cost_report_big", "cost-report.py")
+        run_dir = load("run_dir_big", "run_dir.py")
+        repo = os.path.join(tempfile.mkdtemp(), "my-repo")
+        spans = {"worker_spans": [{"unit": 1, "start": "a", "min": 200}, {"unit": 2, "start": "b", "min": 60}]}
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": store}):
+            folder = run_dir.run_dir(repo, "s1", create=True)
+            with open(os.path.join(folder, "s1-plan.json"), "w", encoding="utf-8") as f:
+                json.dump(saved, f)
+            got = cost.unit_minutes(spans, "s1", repo)
+            self.assertEqual([u.get("big_lines") for u in got], [6500 - est.BIG_FILE, 0])
+            with open(os.path.join(folder, "s1-plan.json"), "w", encoding="utf-8") as f:
+                json.dump({"units": saved["units"]}, f)                     # a plan from before big_lines
+            got = cost.unit_minutes(spans, "s1", repo)
+            self.assertEqual([u.get("big_lines", "absent") for u in got], ["absent", "absent"])
+
+
 class OldRows(unittest.TestCase):
     def test_rows_that_are_not_well_formed_are_skipped(self):
         rows = ["garbage", {"unit_minutes": "x"}, {"project": "p", "unit_minutes": [

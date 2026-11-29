@@ -174,7 +174,7 @@ import re
 import statistics
 import sys
 
-from estimate import (BEAT_MIN, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, calibration,
+from estimate import (BEAT_MIN, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, big_lines, calibration,
                       command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model,
                       order_stat, read_jsonl, read_profile, samples_of, save_model, size_key, stack_of, stacks,
                       unit_minutes)
@@ -845,6 +845,12 @@ def main(args):
     else:
         p80 = plan(units, busy=busy, max_par=max_par, times=t80, queue=queue, heavy=heavy, synth=synth)["estimate"]
     unit_est = estimates(t, spread, state, model["cut"])
+    for u in units:
+        # The big-file lines the estimate used, read before the run edits the
+        # files, so cost-report.py can record them with the unit's minutes.
+        big = big_lines(u, root)
+        if big is not None:
+            unit_est[u["id"]]["big_lines"] = big
     budgets = {i: e["budget"] for i, e in unit_est.items()}
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
