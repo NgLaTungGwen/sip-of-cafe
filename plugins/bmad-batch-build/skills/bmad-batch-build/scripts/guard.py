@@ -5,7 +5,8 @@ Python and fails closed without one), so it sees every Bash, PowerShell,
 Write, Edit and NotebookEdit call in every session. It acts only on:
 
 - the run's own agents (agent_type bmad-batch-worker, bmad-batch-planner,
-  bmad-batch-synthesis, haiku-implementer, bmad-batch-enhancer, with or without the plugin prefix);
+  bmad-batch-synthesis, haiku-implementer, bmad-batch-enhancer,
+  bmad-batch-scenario-writer, with or without the plugin prefix);
 - any other subagent working inside a prepared batch worktree (one with
   _bmad/custom/bmad-build-auto.toml), such as a worker's reviewers;
 - in a repository with a run in fallback mode (FALLBACK below), every
@@ -60,7 +61,8 @@ import subprocess
 import sys
 import time
 
-AGENTS = {"bmad-batch-worker", "bmad-batch-planner", "bmad-batch-synthesis", "haiku-implementer", "bmad-batch-enhancer"}
+AGENTS = {"bmad-batch-worker", "bmad-batch-planner", "bmad-batch-synthesis", "haiku-implementer", "bmad-batch-enhancer",
+          "bmad-batch-scenario-writer"}
 PROTECTED = {"main", "master", "develop", "trunk"}
 GIT_CHANGES = {"checkout", "switch", "reset", "merge", "rebase", "commit", "pull", "stash", "clean", "restore",
                "cherry-pick", "revert", "rm", "mv", "add", "am", "apply"}

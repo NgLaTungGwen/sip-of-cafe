@@ -2171,10 +2171,25 @@ class AgentFiles(unittest.TestCase):
         self.assertEqual(sorted(re.search(r"agents=\((bmad[^)]*)\)", ensure).group(1).split()), names)
         guard = load("guard", "guard.py")
         self.assertEqual(sorted(guard.AGENTS), names)
+        guard_sh = open(os.path.join(SCRIPTS, "guard.sh"), encoding="utf-8").read()
+        self.assertEqual(sorted(re.search(r"^agents='([^']*)'", guard_sh, re.M).group(1).split("|")), names)
         models = {n: re.search(r"^model: (\S+)$", open(os.path.join(skill_agents, n + ".md"), encoding="utf-8").read(),
                                 re.M).group(1) for n in names}
         self.assertEqual([n for n, m in models.items() if m == "opus"], ["bmad-batch-planner"])
         self.assertEqual(models["bmad-batch-worker"], "sonnet")
+        self.assertEqual(models["bmad-batch-scenario-writer"], "sonnet")
+
+    def test_the_scenario_writer_sees_only_the_source_prompt(self):
+        # The holdout is independent only if its writer never sees the drafted ACs:
+        # it reads files and writes one, and SKILL.md hands it the prompt file alone.
+        writer = open(os.path.join(SKILL_DIR, "agents", "bmad-batch-scenario-writer.md"), encoding="utf-8").read()
+        self.assertRegex(writer, r"(?m)^tools: Read, Write$")
+        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+        launch = skill[skill.index("**Holdout scenarios come from a second reader.**"):]
+        launch = launch[:launch.index("Then delegate the code mapping")]
+        self.assertIn("Source prompt: <runs>/<slug>-prompt.txt\nHoldout: <runs>/<slug>-holdout.md\n", launch)
+        self.assertIn('intake.py" scenarios-set "<runs>/<slug>-intake.md"', launch)
+        self.assertLess(skill.index("**Holdout scenarios come from a second reader.**"), skill.index("**Fill the intake**"))
 
     def test_no_agent_gets_the_session_connectors(self):
         # The run reads untrusted transcripts, tickets and code: no run agent
@@ -3853,11 +3868,19 @@ class Intake(unittest.TestCase):
         return os.path.join(self.runs, f"{slug}-intake.md")
 
     def fill(self, path, **over):
+        """Fills the sections as the orchestrator would; the scenarios come
+        from the writer's holdout file through scenarios-set."""
         text = open(path, encoding="utf-8").read()
-        for name, value in {**FILLED_INTAKE, **over}.items():
+        values = {**FILLED_INTAKE, **over}
+        holdout = values.pop("Verification scenarios")
+        for name, value in values.items():
             text = self.intake_mod.replace_body(text, name, value)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+        with open(self.intake_mod.holdout_file(path), "w", encoding="utf-8") as f:
+            f.write(holdout + "\n")
+        r = self.run_intake("scenarios-set", path)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def ready(self):
         path = self.new()
@@ -4026,6 +4049,39 @@ class Intake(unittest.TestCase):
         self.assertEqual(units[1]["reason"], "old")
         self.assertEqual(waves.unit_minutes(units[0], waves.calibration(rows=[])), 160)
         self.assertTrue(any("XL" in s for s in waves.too_big(units)))
+
+    def test_scenarios_come_only_from_the_scenario_writer(self):
+        path = self.new()
+        self.assertEqual(self.run_intake("scenarios", path).stdout.strip(), "none")  # the template has none
+        self.fill(path)
+        self.assertRegex(open(os.path.join(self.runs, "demo.md"), encoding="utf-8").read(), r"INTAKE scenarios 1 \d{4}-")
+        self.assertIn("HOLDOUT-SECRET-SCENARIO", self.run_intake("scenarios", path).stdout)
+        holdout = self.intake_mod.holdout_file(path)
+        self.assertEqual(holdout, os.path.join(os.path.abspath(self.runs), "demo-holdout.md"))
+        # A scenario the orchestrator writes or edits by hand is caught.
+        text = open(path, encoding="utf-8").read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.intake_mod.replace_body(text, "Verification scenarios", "- SC-1: Given my reading Then it passes"))
+        r = self.run_intake("check", path)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("MISSING: Verification scenarios differ from the scenario writer's demo-holdout.md", r.stdout)
+        self.assertEqual(self.run_intake("freeze", path).returncode, 2)
+        # No writer output at all, or output with no scenario.
+        os.remove(holdout)
+        self.assertIn("no holdout scenarios from the scenario writer (demo-holdout.md)", self.run_intake("check", path).stdout)
+        self.assertEqual(self.run_intake("scenarios-set", path).returncode, 1)
+        with open(holdout, "w", encoding="utf-8") as f:
+            f.write("I could not find any behaviour.\n")
+        self.assertIn("demo-holdout.md has no SC-<n> line", self.run_intake("check", path).stdout)
+        self.assertEqual(self.run_intake("scenarios-set", path).returncode, 1)
+        # The writer's file again: READY, frozen, and closed to scenarios-set.
+        with open(holdout, "w", encoding="utf-8") as f:
+            f.write("- SC-1: Given a visit When the page loads Then the count shows\n  ambiguous: per day\n")
+        self.assertEqual(self.run_intake("scenarios-set", path).stdout.strip(), "SCENARIOS 1")
+        self.assertEqual(self.run_intake("check", path).stdout.strip(), "READY")
+        self.assertEqual(self.run_intake("freeze", path).returncode, 0)
+        self.assertEqual(self.run_intake("scenarios-set", path).returncode, 1)
+        self.assertEqual(self.run_intake("verify", path).stdout.strip(), "FROZEN ok")
 
     def test_unit_prints_the_worker_view_without_scenarios_or_prompt(self):
         path = self.ready()
@@ -4259,10 +4315,13 @@ INTAKE_PY = os.path.join(SCRIPTS, "intake.py")
 
 
 def write_intake(d=None):
+    """INTAKE_MD with the scenario writer's holdout file beside it."""
     d = d or tempfile.mkdtemp().replace("\\", "/")
     path = d + "/demo-intake.md"
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(INTAKE_MD)
+    with open(d + "/demo-holdout.md", "w", encoding="utf-8", newline="\n") as f:
+        f.write(load("intake_fixture", "intake.py").body(INTAKE_MD, "Verification scenarios") + "\n")
     return path
 
 
@@ -4498,10 +4557,14 @@ class IntakeEndToEnd(unittest.TestCase):
         self.assertEqual(self.run_py("intake.py", "check", intake)[0], 2)
         text = open(intake, encoding="utf-8").read()
         for name in mod.HEADINGS[1:-1]:
-            if name != "Mode decision":
+            if name not in ("Mode decision", "Verification scenarios"):
                 text = mod.replace_body(text, name, mod.body(INTAKE_MD, name))
         with open(intake, "w", encoding="utf-8") as f:
             f.write(text)
+        self.assertEqual(self.run_py("intake.py", "check", intake)[0], 2)  # no holdout scenarios yet
+        with open(runs + "/demo-holdout.md", "w", encoding="utf-8") as f:  # what the scenario writer writes
+            f.write(mod.body(INTAKE_MD, "Verification scenarios") + "\n")
+        self.assertEqual(self.run_py("intake.py", "scenarios-set", intake), (0, "SCENARIOS 1\n"))
         self.assertEqual(self.run_py("intake.py", "check", intake), (0, "READY\n"))
         plan = runs + "/demo-plan.json"
         self.assertEqual(self.run_py("intake.py", "to-plan", intake, plan)[0], 0)

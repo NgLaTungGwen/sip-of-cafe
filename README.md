@@ -427,6 +427,11 @@ from running the code, not on an agent saying it is done:
   on the worktree's own port, runs the script and stops the app. The gate
   rejects a unit whose check failed, never ran, or ran before a later code
   change.
+- **The holdout scenarios are an independent reading.** A separate Sonnet
+  agent writes them from your prompt alone, before any acceptance criterion
+  is drafted, so one misreading of the prompt can't land in both. The intake
+  isn't ready until its scenarios match that agent's file, and workers never
+  see them. Synthesis runs them on the merged result.
 - **What synthesis changes is reviewed too.** Conflict resolutions and
   `fix(merge)` commits get a fresh reviewer, which sees only that diff
   (`synthesis-diff.sh`) and the agreed interfaces. That review runs at most
@@ -755,6 +760,7 @@ states one, and `<type>/<slug>` otherwise.
 |---|---|
 | Split and orchestration | your session's model |
 | Code mapping during the split | Sonnet (`Explore`) |
+| Holdout scenarios, from the prompt alone | Sonnet (`bmad-batch-scenario-writer`) |
 | Worktree setup, install, build | scripts, no model |
 | Worker: spec, verification, review triage | Opus (`bmad-batch-worker`) |
 | Review layers | the worker's model, as bmad-build-auto requires |

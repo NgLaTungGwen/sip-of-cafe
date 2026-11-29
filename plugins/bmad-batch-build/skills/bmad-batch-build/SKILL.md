@@ -132,7 +132,8 @@ this run:
   Run in **fallback mode**: launch each of the run's agents as
   `subagent_type: general-purpose` with the `model` its file names (`opus`
   for bmad-batch-planner, which writes the plan, and `sonnet` for
-  bmad-batch-worker, bmad-batch-synthesis and bmad-batch-enhancer), and
+  bmad-batch-worker, bmad-batch-synthesis, bmad-batch-enhancer and
+  bmad-batch-scenario-writer), and
   begin its prompt with `First read <skill>/agents/<agent>.md and follow it as
   your standing instructions.` Add to every worker and synthesis prompt:
   `Fallback mode: pass --agents general-purpose to prepare-worktree.sh.`
@@ -147,7 +148,8 @@ this run:
 
 Every agent name below is written with this prefix: `<agents>bmad-batch-worker`,
 `<agents>bmad-batch-planner` (launched by each worker), `<agents>bmad-batch-synthesis`,
-`<agents>haiku-implementer` and `<agents>bmad-batch-enhancer`; in fallback mode each is launched as above.
+`<agents>haiku-implementer`, `<agents>bmad-batch-enhancer` and
+`<agents>bmad-batch-scenario-writer`; in fallback mode each is launched as above.
 
 **Branch names follow the repository.** `<run branch>` (type `<type>`, about
 `<slug>`) is what `python "<skill>/scripts/profile.py" branch "<root>" <type> <slug>`
@@ -308,6 +310,32 @@ and, when the project has one, its system map. First run
 Write the `MAP ...` line into the run file. The run's recorded data reads it,
 so runs with and without a map can be compared.
 
+**Holdout scenarios come from a second reader.** In the same message as the
+`Explore` call below, launch one `<agents>bmad-batch-scenario-writer` in the
+foreground with this prompt, and nothing more (never the code map, never a
+draft AC):
+
+```text
+Source prompt: <runs>/<slug>-prompt.txt
+Holdout: <runs>/<slug>-holdout.md
+```
+
+It runs on Sonnet, reads only the prompt file and writes the `SC-<n>`
+scenarios. Both calls return before you draft any AC, so its reading is
+independent of yours. Then copy them into the intake (you never write that
+section yourself; `check` fails a section that differs from the file):
+
+```bash
+python "<skill>/scripts/intake.py" scenarios-set "<runs>/<slug>-intake.md"
+```
+
+When the user's answers in Step 3 or comments on the plan page change what
+the run builds, save their words, verbatim, to `<runs>/<slug>-answers.txt`,
+launch the writer again with the line `Answers: <runs>/<slug>-answers.txt`
+added, and run `scenarios-set` again. Never give it the ACs or the units.
+Like any agent it gets two retries; a writer that still leaves no scenario
+stops the run before approval.
+
 Then delegate the code mapping to one `Explore` agent with `model: sonnet`.
 When there is a map, tell Explore to start from the modules and paths it names
 for each requirement and to search beyond them only where they don't cover the
@@ -342,8 +370,8 @@ field counts as empty):
   changes in each one's description). Keep labels short and leave out
   double quotes inside them. The approval page draws these, plus a component
   view of the units that it builds itself, so don't draw the units here.
-- **Verification scenarios:** `- SC-<n>: Given ... When ... Then ...` lines
-  that exercise the acceptance criteria end to end. They are the holdout:
+- **Verification scenarios:** already filled by `scenarios-set` from the
+  scenario writer (above); leave them as they are. They are the holdout:
   synthesis runs them on the merged result, and workers never see them.
 - **Assumptions and defaults applied**, **Open risks:** what you assumed and
   what may go wrong.
