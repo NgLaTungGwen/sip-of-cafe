@@ -348,7 +348,9 @@ def check_skill_copy(cmd, kind=None):
     own = version_of(SCRIPTS)
     store_src = norm(os.environ.get("BMAD_RUNS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "bmad-batch-runs")) + "/src/"
     for m in SKILL_SCRIPT.finditer(cmd):
-        d = m.group("p")
+        # A path set in a variable (`B=/x/scripts/bg.sh`, `--x=/y`) is the path
+        # after the `=`: the smoke run's worker was refused its own bg.sh.
+        d = re.sub(r"^[\w-]*=", "", m.group("p"))
         if "$" in d or not d:
             continue
         theirs = norm(posix_drive(d.rstrip("/\\")) + "/scripts")

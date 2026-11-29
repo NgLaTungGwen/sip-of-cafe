@@ -2016,6 +2016,30 @@ class TrackedBmad(unittest.TestCase):
         self.assertIn("The one exception is {diff_file}", toml)
 
 
+    def test_a_fresh_bmad_install_neither_tracked_nor_ignored_stays_out_of_status(self):
+        # The 0.22.6 smoke run: setup installed BMAD into a project that
+        # neither tracks nor ignores _bmad/ and .claude/, copy_in copied them
+        # into the worktree unhidden, and every unit failed its gate on a
+        # dirty tree.
+        bash = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+        root, git = git_repo({".gitignore": ".claude/worktrees/\n", "package.json": "{}"})
+        for path in ("_bmad/core/config.yaml", "_bmad/custom/.keep", ".claude/skills/bmad-x/SKILL.md",
+                     ".claude/agents/a.md"):
+            os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+            with open(os.path.join(root, path), "w") as f:
+                f.write("x\n")
+        r = subprocess.run([bash, os.path.join(SCRIPTS, "prepare-worktree.sh"), root, "u1", "b1",
+                            "--no-install", "--base", "HEAD"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wt = r.stdout.strip().splitlines()[-1]
+        self.assertTrue(os.path.isfile(os.path.join(wt, ".claude", "skills", "bmad-x", "SKILL.md")))
+        status = subprocess.run(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+        # Hidden in the local exclude file only; nothing is committed.
+        self.assertEqual(subprocess.run(git + ["status", "--porcelain", "--", ".gitignore"],
+                                        capture_output=True, text=True).stdout, "")
+
+
 class MergeRejected(unittest.TestCase):
     """xt-ioc-backend's commit-msg hook rejected "merge: ...", and
     merge-units.sh reported a CONFLICT that did not exist."""
@@ -2854,6 +2878,10 @@ class Guard(unittest.TestCase):
         self.assertIsNotNone(self.bash(f"bash /x/.claude/backups/bmad-batch-build-20261025-v070/skill/scripts/bg.sh wait . v"))
         self.assertIsNone(self.bash(f"bash {same}/scripts/heavy.sh 'npm test'"))
         self.assertIsNone(self.bash(f"bash '{SCRIPTS}/heavy.sh' 'npm test'"))
+        # The 0.22.6 smoke run: a worker set its own bg.sh in a variable and
+        # was refused it as "another copy, version unknown".
+        self.assertIsNone(self.bash(f"B={SCRIPTS}/bg.sh; bash \"$B\" wait . v"))
+        self.assertIsNotNone(self.bash(f"B={old}/scripts/bg.sh; bash \"$B\" wait . v"))
         # The enhancer self-tests its draft, whose VERSION may differ from the
         # loaded plugin's, and the source worktrees live under the store's src/.
         self.assertIsNone(self.bash(f"bash {old}/scripts/self-test.sh", agent="bmad-batch-build:bmad-batch-enhancer"))
@@ -5214,6 +5242,107 @@ class AfterTheRun(unittest.TestCase):
         self.assertNotIn("Folded into section 1", skill)
 
 
+class SectionNumbers(unittest.TestCase):
+    """SKILL.md's sections once went 0, 1, 4, 5 ... 9 after two were folded
+    into section 1, and the prose kept pointing at the old numbers. The
+    headings run 0..N with no gap, and every "section N" that means a SKILL.md
+    section names one that exists. `references/synthesis.md` has its own
+    numbering (3b, 3d, 5b): refs into it are written "synthesis section 3d",
+    "section 4 of `synthesis.md`" or carry a letter, and are left out here."""
+
+    REF = re.compile(r"(?<![\w-])(synthesis(?:\.md`?)? )?(?:[Ss]ections?|§) ?"
+                     r"(\d+[a-z]?(?:(?:,| and| or)\s+\d+[a-z]?)*)(\s+of\s+`?synthesis\.md)?")
+
+    def headings(self):
+        return [(int(n), name) for n, name in re.findall(r"(?m)^## (\d+)\. (.+?)\s*$", skill_file("SKILL.md"))]
+
+    def sources(self):
+        files = ["SKILL.md", "RATIONALE.md"]
+        files += [os.path.join("references", f) for f in sorted(os.listdir(os.path.join(SKILL_DIR, "references")))
+                  if f.endswith(".md") and f != "synthesis.md"]
+        files += [os.path.join("agents", f) for f in sorted(os.listdir(os.path.join(SKILL_DIR, "agents")))]
+        files += [os.path.join("scripts", f) for f in sorted(os.listdir(SCRIPTS))
+                  if os.path.isfile(os.path.join(SCRIPTS, f))]
+        out = [(f, skill_file(f)) for f in files]
+        out.append(("bmad-batch-build-split/SKILL.md", split_skill()))
+        plugin_agents = os.path.join(os.path.dirname(os.path.dirname(SKILL_DIR)), "agents")
+        for f in sorted(os.listdir(plugin_agents)):
+            with open(os.path.join(plugin_agents, f), encoding="utf-8") as fh:
+                out.append((os.path.join("plugin agents", f), fh.read()))
+        for root, _, names in os.walk(DASHBOARD_DIR):
+            for f in names:
+                if f.endswith((".md", ".py", ".sh", ".js", ".html")):
+                    with open(os.path.join(root, f), encoding="utf-8") as fh:
+                        out.append((os.path.join(root, f), fh.read()))
+        return out
+
+    def skill_refs(self, text):
+        """(number, start, end) of every ref that means a SKILL.md section."""
+        for m in self.REF.finditer(text):
+            nums = re.findall(r"\d+[a-z]?", m.group(2))
+            if m.group(1) or m.group(3) or any(not n.isdigit() for n in nums):
+                continue
+            for n in nums:
+                yield int(n), m.start(), m.end()
+
+    def test_headings_run_in_order_with_no_gap(self):
+        numbers = [n for n, _ in self.headings()]
+        self.assertEqual(numbers, list(range(len(numbers))))
+        self.assertNotIn("Sections 2 and 3", skill_file("SKILL.md"))
+
+    def test_every_section_ref_names_a_section_that_exists(self):
+        numbers = {n for n, _ in self.headings()}
+        seen = 0
+        for name, text in self.sources():
+            for n, at, _ in self.skill_refs(text):
+                seen += 1
+                self.assertIn(n, numbers, f"{name}: {text[at:at + 60]!r}")
+        self.assertGreater(seen, 20)
+
+    def test_a_ref_next_to_a_reference_lands_on_the_section_that_reads_it(self):
+        # "section 4 (`references/gate.md`)": section 4 is the one whose spine
+        # body sends the reader to gate.md, so a wrong number fails here even
+        # when it names a section that exists.
+        spine = skill_file("SKILL.md")
+        parts = re.split(r"(?m)^## (\d+)\. .*$", spine)
+        reads = {int(n): set(re.findall(r"references/([\w-]+\.md)", body)) for n, body in zip(parts[1::2], parts[2::2])}
+        checked = 0
+        for name, text in self.sources():
+            for n, at, end in self.skill_refs(text):
+                near = re.match(r"[^.;]{0,12}?[(,]\s*`(?:<skill>/|<core>/)?references/([\w-]+\.md)`", text[end:])
+                if near:
+                    checked += 1
+                    self.assertIn(near.group(1), reads.get(n, set()), f"{name}: {text[at:at + 60]!r}")
+        self.assertGreaterEqual(checked, 4)
+
+    def test_each_phase_reference_carries_its_section_number_and_heading(self):
+        # setup.md, launch.md, gate.md ... repeat the spine heading they hold and
+        # say "(SKILL.md section N)" in their first lines.
+        headings = {n: name for n, name in self.headings()}
+        checked = 0
+        for ref in sorted(os.listdir(os.path.join(SKILL_DIR, "references"))):
+            text = skill_file("references", ref)
+            for n, name in re.findall(r"(?m)^## (\d+)\. (.+?)\s*$", text):
+                if ref == "synthesis.md":
+                    continue
+                checked += 1
+                self.assertEqual(headings.get(int(n)), name, f"{ref}: ## {n}. {name}")
+                lead = "\n".join(text.splitlines()[:5])
+                self.assertRegex(lead, rf"SKILL\.md sections? (?:\d+ and )?{n}\b", ref)
+        self.assertGreaterEqual(checked, 6)
+
+    def test_the_split_skill_mirrors_core_numbers_and_names(self):
+        headings = {n: name for n, name in self.headings()}
+        split = re.findall(r"(?m)^### Section (\d+): (.+?)\s*$", split_skill())
+        self.assertGreaterEqual(len(split), 5)
+        for n, name in split:
+            self.assertIn(int(n), headings, name)
+            # The split names the phase in its own words: "the final synthesis"
+            # for "Synthesis", "deploys" for "After the merge: the deploys".
+            key = headings[int(n)].split()[-1].lower()
+            self.assertIn(key, name.lower(), f"Section {n}: {name} vs {headings[int(n)]}")
+
+
 class SkillSpine(unittest.TestCase):
     """SKILL.md was 1230 lines, loaded whole at the start and carried through
     runs of hours, though each phase's steps are needed only at that phase.
@@ -5274,7 +5403,7 @@ class SkillSpine(unittest.TestCase):
             self.assertRegex(spine, rf"(?m)^## {n}\. ", n)
 
     def test_each_phase_heading_of_the_spine_is_in_its_reference(self):
-        # The spine keeps every section and step heading, so "section 6" or
+        # The spine keeps every section and step heading, so "section 4" or
         # "Step 4" still resolves; the steps under it are in the file it names.
         spine = skill_file("SKILL.md")
         parts = re.split(r"(?m)^(#{2,3} .+)$", spine)
@@ -5286,7 +5415,7 @@ class SkillSpine(unittest.TestCase):
                 self.assertIn(title, self.anchors(skill_file("references", refs[0])), title)
                 pointed += 1
         self.assertEqual(pointed, 13)
-        for heading in ("## 0. Set up", "## 1. Intake", "### Step 1. Draft", "### Step 5. Freeze", "## 9. After"):
+        for heading in ("## 0. Set up", "## 1. Intake", "### Step 1. Draft", "### Step 5. Freeze", "## 7. After"):
             self.assertIn("\n" + heading, spine)
 
 

@@ -84,11 +84,16 @@ min; one with 64 findings and a 6500-line file took 315). Without items, its
 size: S 50, M 100, L 160. Only this project's own recorded units
 (~/.claude/bmad-batch-runs/runs.jsonl, each row's unit_minutes; --project,
 else the folder name of --root) train its numbers, from the first one on:
-(n x measured median + 3 x prior) / (n + 3). From 8 units with items on, its
-base and rates are fitted by median slopes. Other projects with the same
-profile stack (package manager, suite command, test runner; stored in
-models/<project>.json in the run store) move a kind's prior by their units of
-that kind, counting as at most 3 units; any other project counts for nothing.
+(n x measured median + 3 x prior) / (n + 3). From 8 units with items and no
+file over 2500 lines on, its base and rates are fitted by median slopes. From
+5 of its units with items and a file over 2500 lines (each unit's big_lines,
+recorded since 0.23.1), its big-file minutes are fitted the same way, on what
+the items leave unexplained, and moved off the 30 as (n x fitted + 3 x 30) /
+(n + 3); the "unit minutes" line prints the rate it used. Other projects
+with the same profile stack (package manager, suite command, test runner;
+stored in models/<project>.json in the run store) move a kind's prior by their
+units of that kind, counting as at most 3 units; any other project counts for
+nothing.
 
 A single number hides the tail, so every estimate also comes with a p80. Once
 5 recorded runs of this project in the chosen mode had workers, it is the
@@ -174,8 +179,8 @@ import re
 import statistics
 import sys
 
-from estimate import (BEAT_MIN, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, calibration,
-                      command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model,
+from estimate import (BEAT_MIN, BIG_FILE, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, big_lines,
+                      calibration, command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model,
                       order_stat, read_jsonl, read_profile, samples_of, save_model, size_key, stack_of, stacks,
                       unit_minutes)
 
@@ -845,6 +850,12 @@ def main(args):
     else:
         p80 = plan(units, busy=busy, max_par=max_par, times=t80, queue=queue, heavy=heavy, synth=synth)["estimate"]
     unit_est = estimates(t, spread, state, model["cut"])
+    for u in units:
+        # The big-file lines the estimate used, read before the run edits the
+        # files, so cost-report.py can record them with the unit's minutes.
+        big = big_lines(u, root)
+        if big is not None:
+            unit_est[u["id"]]["big_lines"] = big
     budgets = {i: e["budget"] for i, e in unit_est.items()}
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
@@ -854,6 +865,7 @@ def main(args):
                                                           for s in DEFAULT) for k in kinds)
           + f"; before the first item {model['base']} ({model['base_source']}; {fixed_src}); per item "
           + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})" for k in kinds)
+          + f"; per 1000 lines over {BIG_FILE} in a file {model['big_rate']:.0f} ({model['big_source']})"
           + f"; p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
     print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'}; "
           f"against the project's median: {model['gate']})"
@@ -930,7 +942,8 @@ def recalibrate(args):
     old = data.get("unit_estimates") or {}
     run = {"project": project, "unit_minutes": [
         {"id": k, "size": by_id[k]["size"], "min": m, "items": by_id[k].get("items"), "kind": by_id[k]["kind"],
-         "est": (old.get(k) or {}).get("p50")} for k, m in measured.items()]}
+         "est": (old.get(k) or {}).get("p50"), "big_lines": (old.get(k) or {}).get("big_lines")}
+        for k, m in measured.items()]}
     rows = read_jsonl("runs.jsonl")
     model, _, _ = project_model(root, project, rows + [run])
     state = model["state"]

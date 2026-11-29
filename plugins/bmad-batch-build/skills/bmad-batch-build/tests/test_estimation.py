@@ -620,13 +620,139 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(straggler.read_beats(path), [])
 
 
+class BigFiles(unittest.TestCase):
+    """The big-file term: each unit's lines over BIG_FILE are recorded with its
+    minutes, so a project's own rate can be learned from them."""
+
+    def test_the_plan_and_the_recorded_unit_carry_big_lines(self):
+        """AC-5: a new runs.jsonl unit record carries big_lines, the lines over
+        BIG_FILE across its files as planned (each file once); a plan from
+        before has none, and none is recorded rather than a made-up 0."""
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "app")
+        os.makedirs(root)
+        for name, n in (("big.ts", 6500), ("small.ts", 100)):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                f.write("x\n" * n)
+        _, saved, _ = plan_script(store, root, [unit(1, items=5, files=["big.ts", "small.ts", "big.ts"]),
+                                                unit(2, items=5, files=["small.ts"])])
+        self.assertEqual(saved["unit_estimates"]["1"]["big_lines"], 6500 - est.BIG_FILE)
+        self.assertEqual(saved["unit_estimates"]["2"]["big_lines"], 0)
+        # Without --root no file can be read: big_lines is unknown, so left out.
+        bare = os.path.join(store, "bare-plan.json")
+        with open(bare, "w", encoding="utf-8") as f:
+            json.dump({"units": [unit(1, items=5, files=["big.ts"])]}, f)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), bare, "--project", "app"],
+                           capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, BMAD_RUNS_DIR=store))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(bare, encoding="utf-8") as f:
+            self.assertNotIn("big_lines", json.load(f)["unit_estimates"]["1"])
+        cost = load("cost_report_big", "cost-report.py")
+        run_dir = load("run_dir_big", "run_dir.py")
+        repo = os.path.join(tempfile.mkdtemp(), "my-repo")
+        spans = {"worker_spans": [{"unit": 1, "start": "a", "min": 200}, {"unit": 2, "start": "b", "min": 60}]}
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": store}):
+            folder = run_dir.run_dir(repo, "s1", create=True)
+            with open(os.path.join(folder, "s1-plan.json"), "w", encoding="utf-8") as f:
+                json.dump(saved, f)
+            got = cost.unit_minutes(spans, "s1", repo)
+            self.assertEqual([u.get("big_lines") for u in got], [6500 - est.BIG_FILE, 0])
+            with open(os.path.join(folder, "s1-plan.json"), "w", encoding="utf-8") as f:
+                json.dump({"units": saved["units"]}, f)                     # a plan from before big_lines
+            got = cost.unit_minutes(spans, "s1", repo)
+            self.assertEqual([u.get("big_lines", "absent") for u in got], ["absent", "absent"])
+
+    RATE = 90  # the project's true minutes per 1000 big-file lines, three times the prior
+
+    def rows(self, n_big, old=0):
+        """Ten units without big files (base 40, 10 min per ac item), n_big
+        with 10 items and 1000..n_big x 1000 big-file lines at RATE, and old
+        rows from before big_lines: units as slow as big ones, but no field."""
+        units = [{"id": i, "size": "M", "min": 40 + 10 * i, "items": i} for i in range(1, 11)]
+        units += [{"id": 10 + k, "size": "M", "min": 140 + self.RATE * k, "items": 10, "big_lines": 1000 * k}
+                  for k in range(1, n_big + 1)]
+        units += [{"id": 100 + k, "size": "M", "min": 140 + self.RATE * k, "items": 10} for k in range(1, old + 1)]
+        return [{"project": "p", "unit_minutes": units}]
+
+    def test_enough_big_file_units_learn_the_projects_rate(self):
+        """With BIG_FIT_MIN or more units with big files, the rate is their
+        median slope moved off BIG_FILE_MIN by K, and it converges on the
+        true rate as units add up; a new unit's estimate uses it."""
+        five, forty = (est.calibration("p", self.rows(n)) for n in (est.BIG_FIT_MIN, 40))
+        for model, n in ((five, est.BIG_FIT_MIN), (forty, 40)):
+            self.assertAlmostEqual(model["big_rate"], (n * self.RATE + est.K * est.BIG_FILE_MIN) / (n + est.K))
+            self.assertIn(f"fitted to {n} units with big files in p", model["big_source"])
+            self.assertEqual((model["base"], model["rate"]["ac"]), (40, 10))   # big units don't skew the items
+        self.assertLess(abs(forty["big_rate"] - self.RATE), 0.1 * self.RATE)
+        self.assertLess(abs(forty["big_rate"] - self.RATE), abs(five["big_rate"] - self.RATE))
+        u = {"size": "M", "items": 10, "big_lines": 2000}
+        self.assertEqual(est.unit_minutes(u, forty), round(140 + 2 * forty["big_rate"]))
+
+    def test_under_the_minimum_the_constant_is_used(self):
+        """Fewer than BIG_FIT_MIN units with big files keep BIG_FILE_MIN; old
+        rows without big_lines load as 0 and don't count toward it."""
+        model = est.calibration("p", self.rows(est.BIG_FIT_MIN - 1, old=10))
+        self.assertEqual(model["big_rate"], est.BIG_FILE_MIN)
+        self.assertIn(f"default; {est.BIG_FIT_MIN - 1} of {est.BIG_FIT_MIN}", model["big_source"])
+        self.assertEqual(est.unit_minutes({"size": "M", "items": 10, "big_lines": 2000}, model),
+                         round(model["base"] + 10 * model["rate"]["ac"] + 2 * est.BIG_FILE_MIN))
+        # Enough units, but all with the same big_lines and nothing to compare
+        # them with: no slope, so still the constant.
+        same = [{"project": "p", "unit_minutes": [{"id": k, "size": "M", "min": 300, "items": 10, "big_lines": 1000}
+                                                  for k in range(1, est.BIG_FIT_MIN + 1)]}]
+        self.assertEqual(est.calibration("p", same)["big_rate"], est.BIG_FILE_MIN)
+
+    def test_mixed_rows_plan_report_and_print_the_rate(self):
+        """New rows with big_lines beside old rows without: --accuracy and
+        runs-summary.py still run, and the plan prints the learned rate."""
+        store = tempfile.mkdtemp()
+        run = {"session": "s1", "slug": "s1", "start": "2026-11-20T10:00:00Z", "usd": 12.5, "min_wall": 300,
+               "min_user_wait": 20, "min_slowest_worker": 120, "min_synthesis": 50, "min_rest": 30, "workers": 2,
+               "units_reviewed": 2, "first_review_high_medium": 1, "fix_merge_commits": 0,
+               "mtok_w1h_subagents": 1.0, "turn_budget_hit": [], "mode": "Mode: lane (≈200 min; lane ≈200 min)"}
+        write_jsonl(os.path.join(store, "runs.jsonl"), [dict(run, **r) for r in self.rows(est.BIG_FIT_MIN, old=3)])
+        env = dict(os.environ, BMAD_RUNS_DIR=store)
+        for script, args in (("plan-waves.py", ["--accuracy"]), ("runs-summary.py", [])):
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args],
+                               capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        root = os.path.join(store, "p")
+        os.makedirs(root)
+        out, _, _ = plan_script(store, root, [unit(1, items=5)])
+        rate = (est.BIG_FIT_MIN * self.RATE + est.K * est.BIG_FILE_MIN) / (est.BIG_FIT_MIN + est.K)
+        self.assertIn(f"per 1000 lines over {est.BIG_FILE} in a file {rate:.0f} "
+                      f"(fitted to {est.BIG_FIT_MIN} units with big files in p)", out)
+
+    def test_recalibrating_within_a_run_learns_from_its_big_files(self):
+        """--recalibrate passes each finished unit's planned big_lines on, so
+        a run's own big-file units move the later waves' estimates."""
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "app")
+        os.makedirs(root)
+        for k in range(1, 7):
+            with open(os.path.join(root, f"f{k}.ts"), "w", encoding="utf-8") as f:
+                f.write("x\n" * (est.BIG_FILE + 1000 * min(k, 4)))
+        first = [unit(k, items=5, files=[f"f{k}.ts"]) for k in range(1, 6)]
+        _, saved, path = plan_script(store, root, first + [unit(6, deps=range(1, 6), items=5, files=["f6.ts"])])
+        self.assertEqual(saved["unit_estimates"]["6"]["p50"], round(est.BASE_ITEMS + 50 + 4 * est.BIG_FILE_MIN))
+        waves_after = [str(i) for i, w in enumerate(saved["waves"], 1) if 6 in w["units"]]
+        done = [f"{k}={est.BASE_ITEMS + 50 + self.RATE * min(k, 4)}" for k in range(1, 6)]
+        r = recalibrate(store, path, waves_after[0], *done)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(path, encoding="utf-8") as f:
+            after = json.load(f)
+        rate = (5 * self.RATE + est.K * est.BIG_FILE_MIN) / (5 + est.K)
+        self.assertEqual(after["unit_estimates"]["6"]["p50"], round(est.BASE_ITEMS + 50 + 4 * rate))
+
+
 class OldRows(unittest.TestCase):
     def test_rows_that_are_not_well_formed_are_skipped(self):
         rows = ["garbage", {"unit_minutes": "x"}, {"project": "p", "unit_minutes": [
             1, {"size": "M", "min": "abc"}, {"size": "M", "min": 0}, {"size": "M", "min": -5},
             {"size": "XL", "min": 100, "items": "7"}, {"min": 50}]}]
         got = est.samples_of(rows)
-        self.assertEqual(got, [{"project": "p", "size": "L", "min": 100.0, "kind": "ac", "items": 7, "est": None}])
+        self.assertEqual(got, [{"project": "p", "size": "L", "min": 100.0, "kind": "ac", "items": 7, "est": None,
+                                "big_lines": 0}])
 
     def test_old_rows_still_plan_and_report(self):
         """AC-6: rows from before kinds, estimates, phases and states still load,

@@ -74,14 +74,14 @@ of `<agents>bmad-batch-worker` dispatches in that one worktree, in
 dependency order, so every unit keeps the run's models (never built in this
 session or by a subagent without a `model`). That gives **one commit series
 per unit**, with `base`,
-`base_branch` and `worktree` recorded as in section 4 below, and each unit's
+`base_branch` and `worktree` recorded as in section 2 below, and each unit's
 `from` (the head before it) and `to` (the head after it) in
 `<runs>/<slug>-split.json`. Then, instead of one PR, follow
 `<core>/references/split-prs.md` yourself in that worktree, from S1, with
 `<iwt>` being it, `<ibranch>` its branch and `<intake>` the run's intake,
 after a full verify of the branch.
 
-### Section 4: launch
+### Section 2: launch
 
 Right after the fetch of step 1 (`<core>/references/launch.md`), record the
 base commit, `git -C "<root>" rev-parse origin/<base>` (or `<base>` with
@@ -89,7 +89,7 @@ base commit, `git -C "<root>" rev-parse origin/<base>` (or `<base>` with
 `base`, and `<base>` as `base_branch`; a later fetch that moves
 `origin/<base>` must not change it. Add `worktree` = `<iwt>`.
 
-### Section 6: record each unit's commits at its gate
+### Section 4: record each unit's commits at its gate
 
 As soon as a unit passes its gate (`<core>/references/gate.md`), or the user
 keeps it, unreviewed or unverified, write its range into
@@ -106,7 +106,7 @@ keeps it, unreviewed or unverified, write its range into
 A unit left out goes into `left_out`, and so does every unit that depends on
 it. A unit fixed in place keeps its `from`; its `to` is the head after the fix.
 
-### Section 7: the final synthesis
+### Section 5: the final synthesis
 
 Build the prompt from `<core>/references/synthesis.md` as usual
 (`<core>/references/synthesis-dispatch.md`). For the
@@ -119,10 +119,10 @@ Wave syntheses (`<final>` = `no`) are unchanged.
 
 A `stuck` reply from the split (an unowned file it can't place, a PR branch
 already pushed, a stack that fails on its own after two fixes) is handled as
-section 7 of `<core>/SKILL.md` describes
+section 5 of `<core>/SKILL.md` describes
 (`<core>/references/synthesis-dispatch.md`).
 
-### Section 8: report
+### Section 6: report
 
 In place of the one PR link, list every PR: unit, link, target, its `SCORE
 U<id>` and decision, and the merge order of each stack. The review report
@@ -137,10 +137,10 @@ code, so don't review each PR again (see "Reviews after the PR opens" in
   lower PR's changes again until it is retargeted or updated from `<base>`.
 - **Tickets:** each task closes when its own PR completes. The story is left
   open: close it after the last PR merges.
-- The units left out, and anything else from `<core>/SKILL.md` section 8
+- The units left out, and anything else from `<core>/SKILL.md` section 6
   (`<core>/references/report.md`).
 
-### Section 9: deploys
+### Section 7: deploys
 
 Check the deploys per merged PR: run `ci-status.py deploy` once for each PR
 id. A deploy fix opens one follow-up PR into `<base>`, as "Deploys" in

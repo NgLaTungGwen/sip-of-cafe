@@ -48,7 +48,7 @@ Two rules shape the flow, because most of a run is waiting:
 **Two retries, then stop.** Anything that fails gets at most 2 more tries,
 everywhere in a run: a failing check or gate reason gets 2 fix rounds (coder
 and worker), a unit that fails its gate 2 fix attempts in place (never a
-rebuild: section 6), a handed-back worker or synthesis 2 resumes, the ticket
+rebuild: section 4), a handed-back worker or synthesis 2 resumes, the ticket
 script 2 re-runs, and synthesis 2 fix rounds per failure, per review and per
 CI run. After the second retry it is a failure: report it (a unit `NOT
 READY` with its reasons, synthesis `stuck`), never a third try. Splitting a
@@ -81,7 +81,7 @@ Paths in this skill:
 its deploys, a review, clean-up or tickets not linked):
 don't start a run and skip setup. Get `<runs>` with `run_dir.py`, read
 `<runs>/<slug>.md` for the PR, branches, worktrees and tickets, and go
-straight to that step ("After the summary", section 9).
+straight to that step ("After the summary", section 7).
 
 **The commands in this skill are bash.** Run them with the Bash tool. When
 this session has no Bash tool, only PowerShell (Claude Code on Windows can be
@@ -238,7 +238,7 @@ the question round, and follow it; it holds "Schedule the units" and
 ### Tickets
 
 How the run maps onto the board's story and tasks, reusing what exists
-(`references/schedule.md`). The tickets are created at launch (section 4).
+(`references/schedule.md`). The tickets are created at launch (section 2).
 
 ### Step 4. The single approval
 
@@ -251,34 +251,31 @@ is set, and follow it; it holds Steps 4 and 5.
 Freeze the approved intake and run on without asking
 (`references/approval.md`).
 
-(Sections 2 and 3, the split and the approval, are part of section 1: Step
-1's "Schedule the units" and "Tickets", and Steps 4 and 5.)
-
-## 4. Launch
+## 2. Launch
 
 Verify the frozen intake, run the preflight, fetch once, then create the
 tickets and send wave 1's workers in one message. Read
-`<skill>/references/launch.md` now and follow it; it holds sections 4 and 5.
+`<skill>/references/launch.md` now and follow it; it holds sections 2 and 3.
 
-## 5. Run the waves
+## 3. Run the waves
 
 Work through the waves in order, gating every unit, with a synthesis between
 parallel waves, and watch for stragglers, turn budgets and early hand-backs
 (`references/launch.md`).
 
-## 6. Gate
+## 4. Gate
 
 Gate every unit with `check-unit.sh` and act on the result by the gate
 policy. Read `<skill>/references/gate.md` when the first worker returns, and
 follow it for every unit.
 
-## 7. Synthesis
+## 5. Synthesis
 
 A fresh synthesis agent merges and verifies after a parallel wave and, at
 the end, opens the PR. Read `<skill>/references/synthesis-dispatch.md` before
 the first synthesis, and follow it for every synthesis of the run.
 
-## 8. Report
+## 6. Report
 
 Record the run's data, then end with a short summary. Read
 `<skill>/references/report.md` when the run ends (after the final synthesis,
@@ -313,7 +310,7 @@ copied install has no guard; every worktree's pre-push hook (`push-hook.sh`)
 still refuses those pushes, unless the profile sets `"push_hook": false`. An agent that reports a guard
 denial needs the user's decision: pass it on.
 
-## 9. After the merge: the deploys
+## 7. After the merge: the deploys
 
 When the user says the PR is merged, or asks how the deploys went, read
 "Deploys" in `<skill>/references/after-the-run.md` and follow it.

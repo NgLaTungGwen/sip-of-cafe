@@ -120,6 +120,19 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.23.1:** SKILL.md's sections run 0 to 7 (Launch 2, Run the waves 3,
+  Gate 4, Synthesis 5, Report 6, deploys 7; they jumped from 1 to 4 after
+  two were folded into section 1), with every pointer in the references, the
+  split skill and the scripts moved along; a test checks the numbering and
+  that every pointer names a section that exists. The big-file term is
+  learned: each recorded unit keeps `big_lines` (its files' lines over 2500
+  when planned), and once a project has 5 units with a big file its own rate
+  replaces the 30 min per 1000 lines, moved off it as any prior. Rows from
+  before load as 0.
+  The guard also reads a script path set in a variable (`B=<skill>/scripts/bg.sh`),
+  which it refused as another copy of the skill in the smoke run.
+  A BMAD install that the project neither tracks nor ignores no longer shows
+  in each worktree's status, where it failed every unit's gate on a dirty tree.
 - **0.23.0:** the harness is project-agnostic: no script or prompt names a
   project's package or folder. `profile.py detect` now drafts the prebuild
   steps (shared workspace packages built to a gitignored folder, through

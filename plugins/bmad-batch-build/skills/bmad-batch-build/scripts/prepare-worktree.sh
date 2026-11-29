@@ -101,6 +101,9 @@ copy_in() {
   if [ ! -e "$wt/$1" ]; then
     mkdir -p "$(dirname "$wt/$1")"
     cp -r "$root/$1" "$wt/$1"
+    # Neither tracked nor ignored (BMAD just installed by setup): without
+    # this every unit failed its gate on a dirty tree (0.22.6 smoke run).
+    hide "$1"
     return 0
   fi
   local p

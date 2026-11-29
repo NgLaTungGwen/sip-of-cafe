@@ -199,8 +199,14 @@ uses the latest 60 such units, which also keeps the pairwise slopes cheap.
 
 The old 8 min/item cap is gone: it made a 15 min/item project unlearnable.
 Rates keep a floor of 0.5 min. The big-file term (30 min per 1000 lines over
-2500) stays a constant: recorded units don't keep their file sizes, and too
-few units have a big file to fit a third coefficient.
+2500) is a prior: since 0.23.1 each recorded unit keeps its `big_lines`, and
+once a project has 5 units with items and a big file, its own rate is the
+median slope of what the items leave unexplained against `big_lines`, moved
+off the 30 as any prior is ((n x fitted + 3 x 30) / (n + 3)). Fewer than 5
+units with a big file would be one or two odd units, not the project. Rows
+from before have no `big_lines`, load as 0 and don't count toward the 5.
+Units with a big file are left out of the base and item-rate fit, whose
+minutes would otherwise soak up part of the big-file term.
 
 ## Confidence states and the accuracy gate
 

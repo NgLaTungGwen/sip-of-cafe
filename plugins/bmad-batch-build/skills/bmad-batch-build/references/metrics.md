@@ -56,7 +56,7 @@ at least that often.
 | `questions` | Questions asked with `AskUserQuestion` (each question of a call counts) |
 | `min_slowest_worker`, `min_synthesis`, `min_rest` | Slowest worker, synthesis, and everything else, minutes |
 | `workers` | Workers dispatched |
-| `units` | One `{size, min}` per unit: S/M/L/XL and its worker minutes |
+| `unit_minutes` | One entry per unit: `id`, `size` (S/M/L/XL) and its worker `min`, plus, when the plan had them, `items`, `kind`, `phases` (worker minutes per phase), `est` (the plan's p50) and `big_lines` (lines over 2500 summed over its files when it was planned; left out by plans from before 0.23.1 or without `--root`). Null without a plan file |
 | `units_reviewed`, `units_haiku`, `units_with_high` | Units with a review, implemented by Haiku, with a high finding |
 | `first_review_high_medium` | Mean high+medium findings per unit at first review |
 | `fix_merge_commits` | `fix(merge)` commits synthesis needed |

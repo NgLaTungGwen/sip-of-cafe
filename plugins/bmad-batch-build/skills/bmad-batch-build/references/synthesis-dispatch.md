@@ -1,14 +1,14 @@
 # Launching synthesis
 
 Read before the first synthesis, after a wave or at the end of the run
-(SKILL.md section 7). `<skill>`, `<root>`, `<runs>`, `<slug>`, `<base>`,
+(SKILL.md section 5). `<skill>`, `<root>`, `<runs>`, `<slug>`, `<base>`,
 `<run branch>` and `<agents>` mean what SKILL.md says; `<iwt>` and
 `<ibranch>` are as `launch.md` sets them.
 
-## 7. Synthesis
+## 5. Synthesis
 
 Synthesis runs once at the end of every run (`<final>` = `yes`), and in
-waves mode also between waves (`<final>` = `no`, section 5). Each one is a
+waves mode also between waves (`<final>` = `no`, section 3). Each one is a
 fresh agent: a wave can take longer than its 1-hour cache.
 
 For the final one, read the ticket IDs from `<slug>-tickets.json`, and if the
@@ -63,7 +63,7 @@ Then:
     context. Launch a fresh synthesis agent instead, with the same prompt plus
     one line at the top: `Resume: read <state> first. The merges and the
     repairs it lists are committed on <ibranch>. The user's decision: <answer>.
-    Go on from section 3.`
+    Go on from section 3 of synthesis.md.`
 - **No `RESULT:` line:** synthesis ran out of turns. Treat it as stuck. If
   `<state>` doesn't exist, the resume line says `Resume: read
   git log --oneline origin/<base>..<ibranch> first; the merges and repairs it
