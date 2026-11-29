@@ -2185,7 +2185,7 @@ def bash_path():
 
 SPEC = """---
 status: done
-baseline_revision: 'abc'
+baseline_revision: '{baseline}'
 ---
 <intent-contract>x</intent-contract>
 
@@ -2212,8 +2212,9 @@ def unit_repo(extra="", profile=None):
     subprocess.run(git + ["checkout", "-q", "-b", "u1"], check=True)
     os.makedirs(os.path.join(root, "_bmad-output"))
     spec = os.path.join(root, "_bmad-output", "spec-u1.md").replace("\\", "/")
+    head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     with open(spec, "w", encoding="utf-8", newline="\n") as f:
-        f.write(SPEC.replace("{extra}", extra))
+        f.write(SPEC.replace("{extra}", extra).replace("{baseline}", head))
     with open(os.path.join(root, "b.txt"), "w") as f:
         f.write("b\n")
     subprocess.run(git + ["add", "-A"], check=True)
@@ -2244,6 +2245,37 @@ class BugGate(unittest.TestCase):
         rc, out = gate("--bug", root, "u1", spec, "main")
         self.assertEqual(rc, 0, out)
         self.assertTrue(out.startswith("READY"), out)
+
+
+class BaselineGate(unittest.TestCase):
+    """baseline_revision is the commit the implementation started from, not
+    any string: a worker that wrote the spec after the code made one up."""
+
+    def set_baseline(self, spec, value):
+        text = open(spec, encoding="utf-8").read()
+        with open(spec, "w", encoding="utf-8", newline="\n") as f:
+            f.write(re.sub(r"baseline_revision: '[^']*'", f"baseline_revision: '{value}'", text))
+
+    def test_a_baseline_that_is_no_commit_fails(self):
+        root, git, spec = unit_repo()
+        self.assertEqual(gate(root, "u1", spec, "main")[0], 0)
+        self.set_baseline(spec, "abc")
+        subprocess.run(git + ["commit", "-q", "-am", "spec"], check=True)
+        rc, out = gate(root, "u1", spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("baseline_revision 'abc' is not a commit in this repository", out)
+
+    def test_a_baseline_off_the_branch_fails(self):
+        root, git, spec = unit_repo()
+        subprocess.run(git + ["checkout", "-q", "-b", "side", "main"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "elsewhere"], check=True)
+        side = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(git + ["checkout", "-q", "u1"], check=True)
+        self.set_baseline(spec, side)
+        subprocess.run(git + ["commit", "-q", "-am", "spec"], check=True)
+        rc, out = gate(root, "u1", spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"baseline_revision {side} is not an ancestor of u1", out)
 
 
 class AppGate(unittest.TestCase):
@@ -3937,7 +3969,7 @@ class IntakeMetrics(unittest.TestCase):
             self.assertIsNone(r[k], k)
         # A spec without tagged rows has no rate.
         with open(self.spec, "w", encoding="utf-8") as fh:
-            fh.write(SPEC.format(extra=""))
+            fh.write(SPEC.format(extra="", baseline="abc"))
         r = self.row()
         self.assertIsNone(r["intent_auditor_reject_rate"])
         self.assertIsNone(r["layer_findings"])

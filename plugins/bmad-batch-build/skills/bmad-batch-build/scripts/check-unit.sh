@@ -10,7 +10,8 @@
 # Prints `READY <commits>` or `NOT READY: <reason>; <reason>` on one line and
 # exits 0 or 1. Besides the tree and branch checks it rejects a spec that shows
 # the bmad-build-auto workflow did not run: no baseline_revision (step 3 sets it
-# before any change), no <intent-contract> (step 2 writes it), or no
+# before any change; it must be a commit that is an ancestor of <branch>, not
+# any string), no <intent-contract> (step 2 writes it), or no
 # "### <date> — Review pass" entry (step 4 appends one on every pass, even with
 # zero findings; the template's HTML comment alone does not count). A worker
 # that coded first and wrote the spec afterwards produces exactly that shape.
@@ -63,6 +64,10 @@ else
   baseline=$(printf '%s\n' "$front" | sed -nE "s/^baseline_revision: *'?([^']*)'?.*/\1/p")
   if [ -z "$baseline" ] || [ "$baseline" = NO_VCS ]; then
     reasons+=("no baseline_revision: implementation did not start from the workflow")
+  elif ! git -C "$wt" cat-file -e "$baseline^{commit}" 2>/dev/null; then
+    reasons+=("baseline_revision '$baseline' is not a commit in this repository: set it to the HEAD the implementation started from (git rev-parse HEAD before the first change)")
+  elif ! git -C "$wt" merge-base --is-ancestor "$baseline" "$branch" 2>/dev/null; then
+    reasons+=("baseline_revision $baseline is not an ancestor of $branch: set it to the HEAD the implementation started from on this branch")
   fi
   grep -q '<intent-contract>' "$spec" || reasons+=("no <intent-contract>: plan step skipped")
   passes=$(awk '/^## Review Triage Log/ {f=1; next} f && /^## / {exit} f && /^### .*Review pass/' "$spec" | wc -l)

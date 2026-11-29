@@ -266,8 +266,9 @@ unit that needs the user's decision on the interface (SKILL.md section 6).
 
 The script prints `READY <commits>` or `NOT READY: <reasons>` for each unit.
 It checks the spec status (`done`, `built` or `in-review`), and the workflow's
-own traces in the spec: `baseline_revision`, `<intent-contract>` and at least
-one `### <date> — Review pass` entry under `## Review Triage Log`. It also
+own traces in the spec: `baseline_revision` (a commit that is an ancestor of
+the branch), `<intent-contract>` and at least one `### <date> — Review pass`
+entry under `## Review Triage Log`. It also
 checks for a clean tree, the right branch, and at least one commit ahead of
 `origin/<base>` (or of the base passed as a fourth argument). With `--bug`
 it requires the spec's `## Reproduction` to hold a `RED:` and a `GREEN:`
@@ -360,6 +361,9 @@ Fix steps, by reason:
 - a dirty tree: commit or discard the change, whichever the spec wants;
 - a status that isn't done, or no `<intent-contract>` or `baseline_revision`:
   continue the workflow from the step where the unit stopped, from its spec;
-  launch the planner (step 1) only when there is no spec at all.
+  launch the planner (step 1) only when there is no spec at all;
+- a `baseline_revision` that is no commit, or not an ancestor of the branch:
+  set it to the commit the implementation started from (`<start>`, or the
+  parent of the unit's first code commit) and commit the spec.
 
 Source changes go through the implementation subagent, as in every fix round.
