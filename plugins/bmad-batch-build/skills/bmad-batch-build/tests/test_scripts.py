@@ -17,6 +17,13 @@ import threading
 import unittest
 from unittest import mock
 
+# Fixture repositories must never reach the caller's repository through an
+# inherited GIT_DIR (tests run inside `git rebase --exec` once wrote fixture
+# config into the developer's repo), even when this file runs on its own.
+for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    os.environ.pop(_var, None)
+
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 sys.path.insert(0, SCRIPTS)
 
@@ -4335,6 +4342,55 @@ class VersionSource(unittest.TestCase):
         show = lambda path: subprocess.run(git + ["show", f"main:{path}"], capture_output=True, text=True).stdout
         self.assertEqual(json.loads(show(f"{rel}/.claude-plugin/plugin.json"))["version"], "0.21.6")
         self.assertEqual(show(f"{rel}/skills/bmad-batch-build/VERSION").split()[0], "0.21.6")
+
+
+class InheritedGitEnv(unittest.TestCase):
+    """Tests run inside `git rebase --exec` must not write into the caller's repo."""
+
+    GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _repo(self, name):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path)
+        subprocess.run(["git", "init", "-q", path], check=True, env=os.environ.copy())
+        return path
+
+    def _config(self, repo):
+        return subprocess.run(["git", "config", "--file", os.path.join(repo, ".git", "config"),
+                               "--get", "fixture.marker"], capture_output=True, text=True).stdout.strip()
+
+    def test_each_test_module_drops_an_inherited_git_dir(self):
+        tests = os.path.dirname(os.path.abspath(__file__))
+        modules = sorted(f for f in os.listdir(tests) if f.startswith("test_") and f.endswith(".py"))
+        self.assertIn("test_layouts.py", modules)
+        for module in modules:
+            with self.subTest(module=module):
+                caller = self._repo(module + "-caller")
+                fixture = self._repo(module + "-fixture")
+                child = ("import importlib.util, subprocess, sys\n"
+                         "spec = importlib.util.spec_from_file_location('mod', sys.argv[1])\n"
+                         "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+                         "subprocess.run(['git', '-C', sys.argv[2], 'config', 'fixture.marker', 'written'], check=True)\n")
+                env = dict(os.environ, GIT_DIR=os.path.join(caller, ".git"))
+                r = subprocess.run([sys.executable, "-W", "ignore", "-c", child,
+                                    os.path.join(tests, module), fixture],
+                                   capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self._config(caller), "", "the fixture write reached the caller's repo")
+                self.assertEqual(self._config(fixture), "written")
+
+    def test_self_test_unsets_every_git_variable_before_running_anything(self):
+        with open(os.path.join(SCRIPTS, "self-test.sh"), encoding="utf-8") as fh:
+            text = fh.read()
+        unset = re.search(r"^unset (.+)$", text, re.M)
+        self.assertIsNotNone(unset)
+        self.assertEqual(sorted(unset.group(1).split()), sorted(self.GIT_VARS))
+        self.assertLess(unset.start(), text.index('for f in "$skill"/scripts/*.sh'))
 
 
 if __name__ == "__main__":
