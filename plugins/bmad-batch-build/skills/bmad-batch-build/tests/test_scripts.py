@@ -179,10 +179,10 @@ class PlanEstimates(unittest.TestCase):
         self.assertGreater(self.model(rows)["per_item"], est.PER_ITEM)
 
     def test_the_spread_is_a_default_until_there_are_measurements(self):
-        self.assertEqual(self.model()["spread"], est.SPREAD)
+        self.assertEqual(self.model()["spread"], est.COLD_SPREAD)  # nothing measured: cold
         rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "M", "min": m} for i, m in
                                                    enumerate([100, 100, 100, 100, 100, 400, 400, 400], 1)]}]
-        self.assertGreater(self.model(rows)["spread"], est.SPREAD)
+        self.assertGreater(est.calibration("a", rows)["spread"], est.SPREAD)
 
     def test_a_budget_is_twice_the_estimate_and_at_least_an_hour_over(self):
         self.assertEqual((waves.budget(200), waves.budget(20)), (400, 80))
@@ -283,7 +283,8 @@ class PlanEstimates(unittest.TestCase):
         self.assertIn("Critical path: 1 → 2", out)
         self.assertIn("budget", out)
         self.assertGreater(saved["estimate_p80"], saved["estimate"])
-        self.assertEqual(saved["unit_estimates"]["1"]["budget"], waves.budget(saved["unit_estimates"]["1"]["p50"]))
+        e = saved["unit_estimates"]["1"]
+        self.assertEqual(e["budget"], waves.budget(e["p50"], e["p80"], "cold"))
         self.assertEqual(saved["critical_path"]["units"], [1, 2])
 
     def test_the_script_chains_units_that_share_a_file_and_saves_it(self):
@@ -3473,11 +3474,13 @@ class Scheduling(unittest.TestCase):
 
     def test_the_plan_uses_the_mode_p80_and_budgets_cover_it(self):
         d = tempfile.mkdtemp()
-        write_jsonl(os.path.join(d, "runs.jsonl"), [lane_run(r) for r in (1.0, 1.2, 1.5, 2.0, 3.0)])
+        measured = {"project": "p", "unit_minutes": [{"id": i, "size": "M", "min": 100} for i in (1, 2, 3)]}
+        write_jsonl(os.path.join(d, "runs.jsonl"), [measured] + [lane_run(r) for r in (1.0, 1.2, 1.5, 2.0, 3.0)])
         path = os.path.join(d, "plan.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"units": [unit(1), unit(2, deps=[1])]}, f)
-        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), path, "--root", d],
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), path, "--root", d,
+                            "--project", "p"],
                            capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, BMAD_RUNS_DIR=d))
         self.assertEqual(r.returncode, 0, r.stderr)
         saved = json.load(open(path, encoding="utf-8"))

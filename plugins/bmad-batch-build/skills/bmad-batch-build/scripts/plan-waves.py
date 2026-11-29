@@ -49,7 +49,8 @@ round then runs the cheaper way for itself, by the same rule as a whole run:
                     until there are three)
 
 A wave of 2 to 4 units runs in parallel when that is more than the margin
-faster (20 min, 40 when --busy), a tie going to lane. A wave of 5 or more is
+faster (20 min, 40 when --busy; times p80 factor / 1.6 for a calibrated
+project), a tie going to lane. A cold project compares the p80s instead. A wave of 5 or more is
 parallel. With no dependencies this is exactly the old lane/parallel choice;
 with a single chain it is lane.
 
@@ -72,8 +73,9 @@ wrote their log in the last 15 minutes. The cap also fits the RAM: at most
 percentile of heavy.sh's measured test-suite peaks, or BMAD_UNIT_PEAK_MB),
 and at least 1; the plan's "parallel cap" line says which limit applied.
 
-Unit minutes. With "items", a unit takes 40 min plus 2.2 min per item, plus 30
-min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
+Unit minutes. With "items", a unit takes its project's fixed cost (40 min
+until estimate.py measures it from the repository's installs and test runs in
+events.jsonl) plus 2.2 min per item, plus 30 min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
 units of 21 to 46 findings took 85 to 140 min; one with 64 findings and a
 6500-line file took 315). Without items, its size: S 50, M 100, L 160. Every
 number is blended with recorded runs (~/.claude/bmad-batch-runs/runs.jsonl,
@@ -89,6 +91,13 @@ unit times scaled by the measured p80/p50 ratio of recorded units (1.6 until
 there are 5), run through the same schedule. sonar-zero-5 was estimated at 6 h
 and took 13.4 h. Each unit gets a budget, twice its estimate, at least 60 min
 over it and 30 min past its p80; straggler.py compares a running unit with it.
+
+Every estimate has a confidence state, from this project's measured units:
+cold (fewer than 3: p80 2.5x, budgets are notes and never cut a unit, the
+mode compares p80s), warming (3 or more: budgets 1.25x wider) or calibrated
+(more than 10 and the recorded estimates beat the project's median). The Mode
+line names it, plan.json keeps it ("confidence", and "cut" per unit) and the
+recorded run keeps it ("estimate_state").
 
 A batch run pays a fixed cost per unit (worktree, install, spec, plan, coder,
 reviewers, gate) and per parallel wave (merge and verify), which only pays off
@@ -144,8 +153,8 @@ import re
 import statistics
 import sys
 
-from estimate import (DEFAULT, SPREAD_CAP, calibration, file_lines, quantile, read_jsonl, samples_of, size_key,
-                      unit_minutes)
+from estimate import (COLD_UNITS, DEFAULT, SPREAD_CAP, calibration, command_minutes, file_lines, fixed_cost,
+                      is_suite, quantile, read_jsonl, read_profile, samples_of, size_key, unit_minutes)
 
 WARM = 10        # saved per lane unit after the first
 MERGE = 50       # a parallel wave's merge and verify
@@ -159,16 +168,20 @@ SYNTH = 60           # minutes synthesis takes to merge and verify a lane, unles
 MIN_RATIOS = 5       # recorded runs of a mode before its own p80 replaces the factor
 HEAVY_SHARE = 0.35   # of a unit's time spent in heavy commands, unless suite times say
 BUDGET = 2.0         # a unit's budget, times its estimate
+WARMING_MARGIN = 1.25  # a warming project's budgets, times the calibrated budget: room for its wider error
+MARGIN_SPREAD = 1.6  # the p80 factor the 20/40 min mode margins were set for; a calibrated spread scales them
 LONG = 240           # minutes: from here on, compare with building directly
 LONG_P80 = 360       # minutes: from here on, ship the first waves on their own
 DIRECT_SHARE = 0.65  # of a unit's minutes that one session building it directly still needs
 
 
-def budget(minutes, p80=None):
+def budget(minutes, p80=None, state=None):
     """Twice the estimate and at least an hour over it, and never less than
     half an hour past the p80: straggler.py says Slow past the p80 and
-    Straggler past the budget, so a budget under the p80 skips Slow."""
-    return max(round(BUDGET * minutes), minutes + 60, round(p80) + 30 if p80 else 0)
+    Straggler past the budget, so a budget under the p80 skips Slow. A
+    warming project's budget is WARMING_MARGIN times that."""
+    b = max(round(BUDGET * minutes), minutes + 60, round(p80) + 30 if p80 else 0)
+    return round(b * WARMING_MARGIN) if state == "warming" else b
 
 
 def order_stat(values, q=0.8):
@@ -218,15 +231,7 @@ def synthesis_minutes(rows):
 def suite_minutes(root):
     """Median minutes of this repository's successful test commands, from the
     heavy-command log, once there are three."""
-    if not root:
-        return None
-    base = os.path.normpath(root).replace("\\", "/").lower()
-    got = []
-    for e in read_jsonl("events.jsonl"):
-        cwd = (e.get("cwd") or "").replace("\\", "/").lower()
-        if e.get("rc") == 0 and e.get("sec") and cwd.startswith(base) and \
-                re.search(r"vitest|bun test|npm (run )?test|jest|pytest|--coverage", e.get("cmd") or ""):
-            got.append(e["sec"] / 60)
+    got = command_minutes(root, is_suite)
     return statistics.median(got) if len(got) >= 3 else None
 
 
@@ -444,20 +449,28 @@ def parallel_cap(others):
 
 
 def plan(units, busy=False, minutes=None, max_par=MAX_PARALLEL, times=None, queue=None, heavy=HEAVY_SHARE,
-         synth=SYNTH):
+         synth=SYNTH, choose=None, spread=None):
+    """The schedule and the whole-run estimates. Each wave runs as a lane or in
+    parallel by comparing the times in choose (default: times; a cold project
+    passes its p80s), with the margin times spread / MARGIN_SPREAD when a
+    calibrated project passes its spread."""
     minutes = minutes or DEFAULT
     t = times or {u["id"]: minutes[size_key(u)] for u in units}
+    c = choose or t
     queue = queue or (lambda k: 1.0)
-    margin = 40 if busy else 20
+    margin = (40 if busy else 20) * (spread / MARGIN_SPREAD if spread else 1)
     levels = waves_of(units)
-    waves = rounds_of(units, t, max_par)
+    waves = rounds_of(units, c, max_par)
     schedule, total, first = [], RUN, True
+
+    def lane_par(ts, k):
+        return (sum(ts) - WARM * (k - (1 if first else 0)),
+                round(max(ts) * (1 + heavy * (queue(k) - 1))) + MERGE)
     for wave in waves:
         k = len(wave)
-        ts = [t[u["id"]] for u in wave]
-        lane = sum(ts) - WARM * (k - (1 if first else 0))
-        par = round(max(ts) * (1 + heavy * (queue(k) - 1))) + MERGE
-        if (k >= 5 and k <= max_par) or (k >= 2 and par + margin < lane):
+        lane, par = lane_par([t[u["id"]] for u in wave], k)
+        lane_c, par_c = lane_par([c[u["id"]] for u in wave], k)
+        if (k >= 5 and k <= max_par) or (k >= 2 and par_c + margin < lane_c):
             how, wt = "parallel", par
         else:
             how, wt = "lane", lane
@@ -591,7 +604,7 @@ def too_big(units, root=None):
     return out
 
 
-def mode_line(units, result, p80=None):
+def mode_line(units, result, p80=None, state=None):
     deps = [f"{u['id']}←{','.join(map(str, u['depends_on']))} ({u.get('reason') or 'no reason given'})"
             for u in units if u.get("depends_on")]
     shape = " → ".join(
@@ -600,7 +613,7 @@ def mode_line(units, result, p80=None):
     par = (f"parallel ≈{result['parallel']} min" if result["parallel"]
            else f"all in parallel exceeds the cap of {result['capped']} workers" if result.get("capped")
            else "parallel not possible")
-    spread = f", p80 ≈{p80} min" if p80 else ""
+    spread = (f", p80 ≈{p80} min" if p80 else "") + (f", {state} estimate" if state else "")
     line = (f"Mode: {result['mode']} (≈{result['estimate']} min{spread}; lane ≈{result['lane']} min, {par}, "
             f"waves ≈{result['waves_total']} min). Order: {shape}.")
     if deps:
@@ -702,13 +715,7 @@ def set_mode_line(plan_path, line, result, cap_why, busy, hint=None):
 def sonnet_planner_on(root):
     """True when the project profile at <root> opts into Sonnet planners.
     Fails closed: no root, no profile or an unreadable one keeps Opus."""
-    if not root:
-        return False
-    try:
-        with open(os.path.join(root, ".claude", "bmad-batch-project.json"), encoding="utf-8") as fh:
-            return json.load(fh).get("sonnet_planner") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    return (read_profile(root) or {}).get("sonnet_planner") is True
 
 
 def planner_of(unit, sonnet_on):
@@ -735,7 +742,9 @@ def main(args):
     root = opt(args, "--root")
     project = opt(args, "--project") or (os.path.basename(os.path.normpath(root)) if root else None)
     rows = read_jsonl("runs.jsonl")
-    model = calibration(project, rows)
+    fixed, fixed_src = fixed_cost(root, read_profile(root))
+    model = calibration(project, rows, fixed)
+    state = model["state"]
     others = other_active_runs()
     if "--max-parallel" in args:
         max_par, cap_why = int(opt(args, "--max-parallel")), "--max-parallel"
@@ -748,29 +757,39 @@ def main(args):
     heavy = heavy_share(units, t, suite_minutes(root))
     busy = "--busy" in args or others > 0
     synth = synthesis_minutes(rows)
-    result = plan(units, busy=busy, max_par=max_par, times=t, queue=queue, heavy=heavy, synth=synth)
-    # The p80 of a mode with enough recorded runs is their order statistic;
-    # until then the unit spread, run through the same schedule.
-    spread, spread_src = mode_spread(result["mode"], rows, model["spread"])
-    t80 = {i: round(m * spread) for i, m in t.items()}
+    if state == "cold":
+        # Nothing of this project is measured: the mode compares the p80s.
+        spread, spread_src = model["spread"], f"cold: fewer than {COLD_UNITS} units measured in {project}"
+        t80 = {i: round(m * spread) for i, m in t.items()}
+        result = plan(units, busy=busy, max_par=max_par, times=t, queue=queue, heavy=heavy, synth=synth, choose=t80)
+    else:
+        result = plan(units, busy=busy, max_par=max_par, times=t, queue=queue, heavy=heavy, synth=synth,
+                      spread=model["spread"] if state == "calibrated" else None)
+        # The p80 of a mode with enough recorded runs is their order statistic;
+        # until then the unit spread, run through the same schedule.
+        spread, spread_src = mode_spread(result["mode"], rows, model["spread"])
+        t80 = {i: round(m * spread) for i, m in t.items()}
     if spread_src.startswith("order"):
         p80 = round(result["estimate"] * spread)
     else:
         p80 = plan(units, busy=busy, max_par=max_par, times=t80, queue=queue, heavy=heavy, synth=synth)["estimate"]
+    budgets = {i: budget(t[i], t80[i], state) for i in t}
+    cut = state != "cold"
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
         print(f"wave {i}: units {', '.join(map(str, w['units']))} — {w['run']}, ≈{w['minutes']} min")
     print("unit minutes: " + ", ".join(f"{s} {model['size'][s]} ({model['source'][s]})" for s in DEFAULT)
-          + f"; per item {model['per_item']:.1f} ({model['per_item_source']}); p80 factor {spread} ({spread_src})"
-          + f"; synthesis of a lane ≈{synth} min")
-    print("estimates: " + ", ".join(f"unit {u['id']} ≈{t[u['id']]} min (budget {budget(t[u['id']], t80[u['id']])})"
-                                    for u in units))
+          + f"; before the first item {model['base']} ({fixed_src}); per item {model['per_item']:.1f} "
+          f"({model['per_item_source']}); p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
+    print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'})"
+          + ("; budgets are only notes, no unit is cut" if not cut else ""))
+    print("estimates: " + ", ".join(f"unit {u['id']} ≈{t[u['id']]} min (budget {budgets[u['id']]})" for u in units))
     path_ids, path_min = critical_path(units, t)
     print(f"Critical path: {' → '.join(map(str, path_ids))} ≈{path_min} min, the least the run can take.")
     risks = stragglers(units, t)
     for s in risks:
         print("Straggler risk: " + s + ".")
-    line = mode_line(units, result, p80)
+    line = mode_line(units, result, p80, state)
     print(line)
     set_mode = set_mode_line(path, line, result, cap_why, busy, data.get("intake"))
     if set_mode:
@@ -793,8 +812,9 @@ def main(args):
     data.update({"waves": result["waves"], "mode": result["mode"], "estimate": result["estimate"],
                  "estimate_p80": p80, "unit_minutes_used": model["size"], "advice": advice, "split": split,
                  "critical_path": {"units": path_ids, "minutes": path_min}, "stragglers": risks,
+                 "confidence": {"state": state, "measured": model["measured"], "project": project},
                  "unit_estimates": {str(u["id"]): {"p50": t[u["id"]], "p80": t80[u["id"]],
-                                                   "budget": budget(t[u["id"]], t80[u["id"]]),
+                                                   "budget": budgets[u["id"]], "cut": cut,
                                                    "planner": planners[u["id"]]}
                                     for u in units}})
     with open(path, "w", encoding="utf-8") as fh:

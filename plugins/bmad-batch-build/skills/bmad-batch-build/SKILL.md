@@ -949,7 +949,8 @@ worker's own rule applies (`references/worker.md`: past its budget it starts no
 new fix round and lists what is left under `REMAINING:`). In a lane, and
 whenever you resume a handed-back worker, run
 `python "<skill>/scripts/straggler.py" "<runs>/<slug>-plan.json" <unit>=<minutes
-since it was sent>`. A **Slow** line is only a note in the run file. After a
+since it was sent>`. A **Slow** line is only a note in the run file; a cold
+project's units (`cut: false`) only ever get Slow lines. After a
 **Straggler** line (exit 1), tell that worker with `SendMessage`: "Budget
 reached: finish the round you are in, start no other, and reply with what is
 left under REMAINING." A reply whose `REMAINING:` is not `none` is not a failed

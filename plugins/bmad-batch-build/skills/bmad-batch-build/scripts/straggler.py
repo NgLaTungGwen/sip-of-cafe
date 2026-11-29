@@ -9,7 +9,9 @@ in the plan file. The p80 comes from the recorded runs of the plan's mode
 follows how runs of that kind really went. A budget under the p80, from an
 older plan, counts as the p80.
 A unit past its p80 is **Slow**; one past its budget is a **Straggler**, and
-the script exits 1. sonar-zero-5 (2026-11-07) was estimated at 6 h and ran
+the script exits 1. A unit whose estimate may not cut it ("cut": false: the
+project is cold, fewer than 3 units of it measured) is only ever Slow, past its
+budget too, so no data never stops a unit. A plan without "cut" cuts. sonar-zero-5 (2026-11-07) was estimated at 6 h and ran
 13.4 h, one unit 315 min, with nothing comparing a running unit with its
 estimate.
 
@@ -32,7 +34,11 @@ def check(plan, running):
         # A plan written before budgets followed the p80 can have a budget
         # under it; the p80 then is the budget.
         cap = max(e["budget"], e["p80"])
-        if minutes > cap:
+        if minutes > cap and e.get("cut") is False:
+            out.append(("slow", f"Slow: unit {unit} has run {minutes} min, past its budget of {cap} (estimate "
+                                f"{e['p50']}, p80 {e['p80']}), but its estimate is cold, so it is not cut. "
+                                "Check its fix rounds at the next return."))
+        elif minutes > cap:
             out.append(("straggler", f"Straggler: unit {unit} has run {minutes} min, over its budget of {cap} "
                                      f"(estimate {e['p50']}, p80 {e['p80']}). Stop it after its current round, gate what "
                                      "it committed, and give the items still open to a fresh worker."))

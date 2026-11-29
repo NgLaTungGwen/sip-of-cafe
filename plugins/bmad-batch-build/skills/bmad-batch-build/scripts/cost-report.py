@@ -1003,6 +1003,25 @@ def intake_facts(row, session, slug, root):
     return row
 
 
+def read_plan(root, slug):
+    """The run's plan file as a dict, or None (no file, or not a JSON object)."""
+    path = find_run_file(root, slug, "-plan.json")
+    if not path:
+        return None
+    try:
+        plan = json.load(open(path, encoding="utf-8"))
+    except ValueError:
+        return None
+    return plan if isinstance(plan, dict) else None
+
+
+def estimate_state(slug, root):
+    """The confidence state plan-waves.py planned the run in (cold, warming or
+    calibrated), or None for a plan from before the states."""
+    conf = (read_plan(root, slug) or {}).get("confidence")
+    return conf.get("state") if isinstance(conf, dict) else None
+
+
 def unit_minutes(row, slug, root):
     """Each unit's size and worker minutes, from the run's plan file, so
     plan-waves.py can calibrate its model from real runs
@@ -1011,12 +1030,8 @@ def unit_minutes(row, slug, root):
     name, <slug>-<n>; a lane worker without the line can't be matched. When a
     unit was dispatched twice, the last worker counts. Returns None without a
     plan file."""
-    path = find_run_file(root, slug, "-plan.json")
-    if not path:
-        return None
-    try:
-        plan = json.load(open(path, encoding="utf-8"))
-    except ValueError:
+    plan = read_plan(root, slug)
+    if plan is None:
         return None
     size = {u["id"]: u.get("size") for u in plan.get("units", [])}
     items = {u["id"]: u.get("items") for u in plan.get("units", [])}
@@ -1084,6 +1099,7 @@ def record(slug, root):
     # Workarounds the agents needed for the skill's own scripts and settings.
     row["skill_issues"] = issues
     row["unit_minutes"] = unit_minutes(row, slug, root)
+    row["estimate_state"] = estimate_state(slug, root)
     intake_facts(row, session, slug, root)
     # The version that actually ran: this script's own skill copy, at the end
     # of the run. version_for() only guesses from dates, for collected runs.
@@ -1234,6 +1250,7 @@ def collect(quiet=False, refresh=False):
                 mode, system_map, issues = run_file_facts(cwd, slug)
                 row, text = build_row(path, slug, project, (old or {}).get("mode") or mode)
                 row["unit_minutes"] = unit_minutes(row, slug, cwd)
+                row["estimate_state"] = estimate_state(slug, cwd)
                 intake_facts(row, path, slug, cwd)
                 row["system_map"] = (old or {}).get("system_map") or system_map
                 row["skill_issues"] = (old or {}).get("skill_issues") or issues

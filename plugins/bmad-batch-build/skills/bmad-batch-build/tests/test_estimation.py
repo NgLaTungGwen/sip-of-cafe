@@ -1,0 +1,219 @@
+"""Tests of the per-project estimator (estimate.py) and how plan-waves.py and
+straggler.py act on it. Run by scripts/self-test.sh. Every recorded run is a
+synthetic runs.jsonl or events.jsonl in a temporary BMAD_RUNS_DIR.
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+# Fixture repositories must never reach the caller's repository through an
+# inherited GIT_DIR (tests run inside `git rebase --exec` once wrote fixture
+# config into the developer's repo), even when this file runs on its own.
+for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    os.environ.pop(_var, None)
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+sys.path.insert(0, SCRIPTS)
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(SCRIPTS, file))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+est = load("estimate", "estimate.py")
+waves = load("plan_waves", "plan-waves.py")
+straggler = load("straggler", "straggler.py")
+
+
+def write_jsonl(path, rows):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows))
+
+
+def measured(project, *units):
+    """A recorded run of <project> whose units are (size, minutes[, items[, est]])."""
+    rows = []
+    for i, u in enumerate(units, 1):
+        row = {"id": i, "size": u[0], "min": u[1]}
+        if len(u) > 2:
+            row["items"] = u[2]
+        if len(u) > 3:
+            row["est"] = u[3]
+        rows.append(row)
+    return {"project": project, "unit_minutes": rows}
+
+
+def plan_script(store, root, units, *extra):
+    """Runs plan-waves.py on a plan of <units>; returns (stdout, saved plan, plan path)."""
+    path = os.path.join(store, "demo-plan.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"units": units}, f)
+    r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), path, "--root", root,
+                        "--max-parallel", "4", *extra],
+                       capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, BMAD_RUNS_DIR=store))
+    if r.returncode != 0:
+        raise AssertionError(r.stderr)
+    with open(path, encoding="utf-8") as f:
+        return r.stdout, json.load(f), path
+
+
+def unit(i, size="M", deps=(), **kw):
+    return dict({"id": i, "title": f"u{i}", "size": size, "depends_on": list(deps)}, **kw)
+
+
+class ColdNeverCuts(unittest.TestCase):
+    """AC-1: a project with no recorded units is cold, and its units are never cut."""
+
+    def test_a_project_with_no_recorded_units_is_cold_and_never_straggles(self):
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "fresh-repo")
+        os.makedirs(root)
+        # Another project's runs exist; they do not make this one measured.
+        write_jsonl(os.path.join(store, "runs.jsonl"), [measured("sonar", *[("M", 100, 20, 90)] * 12)])
+        out, saved, path = plan_script(store, root, [unit(1, items=5), unit(2, items=5)])
+        mode = next(line for line in out.splitlines() if line.startswith("Mode:"))
+        self.assertIn("cold estimate", mode)
+        self.assertEqual(saved["confidence"], {"state": "cold", "measured": 0, "project": "fresh-repo"})
+        e = saved["unit_estimates"]["1"]
+        self.assertIs(e["cut"], False)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "straggler.py"), path, f"1={e['budget'] * 10}"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("not cut", r.stdout)
+
+    def test_a_warm_unit_past_its_budget_still_straggles(self):
+        plan = {"unit_estimates": {"1": {"p50": 100, "p80": 160, "budget": 250, "cut": True}}}
+        self.assertEqual([lvl for lvl, _ in straggler.check(plan, {1: 300})], ["straggler"])
+        cold = {"unit_estimates": {"1": dict(plan["unit_estimates"]["1"], cut=False)}}
+        self.assertEqual([lvl for lvl, _ in straggler.check(cold, {1: 300})], ["slow"])
+
+    def test_a_cold_project_chooses_the_mode_on_the_p80s(self):
+        units = [unit(1), unit(2)]
+        t = {1: 60, 2: 60}                    # lane 110, parallel 110: a tie goes to lane
+        self.assertEqual(waves.plan(units, times=t)["mode"], "lane")
+        p80 = {1: 150, 2: 150}                # lane 290, parallel 200: parallel by far
+        r = waves.plan(units, times=t, choose=p80)
+        self.assertEqual(r["mode"], "parallel")
+        self.assertEqual(r["estimate"], 60 + waves.MERGE + waves.RUN)  # the minutes stay the p50s
+
+
+class ConfidenceStates(unittest.TestCase):
+    def own(self, n, est=None, mins=None):
+        mins = mins or [100] * n
+        return [{"project": "p", "size": "M", "min": m, "items": 0, "est": est} for m in mins[:n]]
+
+    def test_the_state_follows_the_measured_units(self):
+        self.assertEqual(est.confidence([]), "cold")
+        self.assertEqual(est.confidence(self.own(est.COLD_UNITS - 1)), "cold")
+        self.assertEqual(est.confidence(self.own(est.COLD_UNITS)), "warming")
+        # Many units, but no recorded estimate to compare: not calibrated.
+        self.assertEqual(est.confidence(self.own(est.CALIBRATED_UNITS + 1)), "warming")
+
+    def test_calibrated_needs_more_units_and_beating_the_baseline(self):
+        mins = [60, 140] * 6                  # a median-only guess is off by about 40% every time
+        good = [dict(s, est=s["min"]) for s in self.own(12, mins=mins)]
+        self.assertEqual(est.confidence(good), "calibrated")
+        self.assertEqual(est.confidence(good[:est.CALIBRATED_UNITS]), "warming")  # not more than 10
+        bad = [dict(s, est=400) for s in self.own(12, mins=mins)]
+        self.assertEqual(est.confidence(bad), "warming")
+
+    def test_errors_compare_the_estimate_with_the_median_known_before(self):
+        own = self.own(3, mins=[100, 200, 100])
+        own[1]["est"], own[2]["est"] = 200, 100
+        err, base, n = est.errors(own)
+        self.assertEqual((err, n), (0.0, 2))
+        self.assertGreater(base, 0)            # the baseline guessed 100 for 200, and 150 for 100
+
+    def test_warming_budgets_have_room_and_calibrated_margins_follow_the_spread(self):
+        self.assertEqual(waves.budget(100, 160, "warming"), round(waves.budget(100, 160) * waves.WARMING_MARGIN))
+        units = [unit(1), unit(2)]
+        t = {1: 80, 2: 80}                    # lane 150, parallel 130: not 20 min faster
+        self.assertEqual(waves.plan(units, times=t)["mode"], "lane")
+        self.assertEqual(waves.plan(units, times=t, spread=1.2)["mode"], "parallel")  # margin 15
+
+
+class FixedCost(unittest.TestCase):
+    root = "/work/shop"
+
+    def ev(self, tool, cmd, minutes, cwd=None, rc=0):
+        return {"tool": tool, "cmd": cmd, "sec": minutes * 60, "rc": rc, "cwd": cwd or self.root + "/.claude/worktrees/s-1"}
+
+    def test_the_fixed_cost_is_measured_install_plus_suites_plus_planning(self):
+        events = [self.ev("bg:install", "bash install-deps.sh", 10), self.ev("heavy", "npx vitest run", 15)]
+        got, why = est.fixed_cost(self.root, {"install": [{"dir": ".", "cmd": "npm ci"}]}, events)
+        self.assertEqual(got, 10 + est.VERIFY_ROUNDS * 15 + est.PLAN_MIN)
+        self.assertIn("measured", why)
+
+    def test_only_this_repositorys_successful_latest_commands_count(self):
+        events = [self.ev("bg:install", "x", 99)] * 3 + [self.ev("bg:install", "x", 10)] * est.FIXED_RECENT + [
+            self.ev("bg:install", "x", 500, rc=1),
+            self.ev("bg:install", "x", 500, cwd="/work/shop-other"),       # a sibling folder, not this repo
+            "not an event", {"cwd": self.root, "rc": 0, "sec": "soon", "tool": "bg:install"},
+            self.ev("heavy", "npm test", 5, cwd="\\WORK\\Shop")]           # case and slashes differ
+        got, _ = est.fixed_cost(self.root, None, events)
+        self.assertEqual(got, 10 + est.VERIFY_ROUNDS * 5 + est.PLAN_MIN)
+
+    def test_a_git_bash_path_matches_a_windows_root(self):
+        events = [self.ev("bg:install", "x", 4, cwd="/c/Users/me/shop/.claude/worktrees/a"),
+                  self.ev("heavy", "bun test", 3, cwd="C:\\Users\\me\\shop")]
+        self.assertEqual(est.fixed_cost("C:/Users/me/shop", None, events)[0], 4 + est.VERIFY_ROUNDS * 3 + est.PLAN_MIN)
+
+    def test_nothing_measured_gives_no_fixed_cost(self):
+        self.assertEqual(est.fixed_cost(self.root, None, [])[0], None)
+        self.assertEqual(est.fixed_cost(None, None, [])[0], None)
+        only_install = [self.ev("bg:install", "x", 10)]
+        self.assertIsNone(est.fixed_cost(self.root, {"suite": {"dir": ".", "cmd": "npm test"}}, only_install)[0])
+        # A profile with no suite needs no suite measurement.
+        self.assertEqual(est.fixed_cost(self.root, {"install": [{"cmd": "npm ci"}], "suite": None}, only_install)[0],
+                         10 + est.PLAN_MIN)
+
+    def test_the_measured_fixed_cost_is_the_minutes_before_the_first_item(self):
+        model = est.calibration("p", [], fixed=60)
+        self.assertEqual(est.unit_minutes(unit(1, items=5), model), round(60 + 5 * model["per_item"]))
+
+    def test_plan_waves_reads_the_fixed_cost_from_the_event_log(self):
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "shop")
+        os.makedirs(root)
+        write_jsonl(os.path.join(store, "events.jsonl"), [
+            self.ev("bg:install", "x", 20, cwd=root), self.ev("heavy", "npm test", 10, cwd=root)])
+        out, saved, _ = plan_script(store, root, [unit(1, items=10)])
+        self.assertIn("before the first item 60 (measured", out)
+        self.assertEqual(saved["unit_estimates"]["1"]["p50"], round(60 + 10 * est.PER_ITEM))
+
+
+class OldRows(unittest.TestCase):
+    def test_rows_that_are_not_well_formed_are_skipped(self):
+        rows = ["garbage", {"unit_minutes": "x"}, {"project": "p", "unit_minutes": [
+            1, {"size": "M", "min": "abc"}, {"size": "M", "min": 0}, {"size": "M", "min": -5},
+            {"size": "XL", "min": 100, "items": "7"}, {"min": 50}]}]
+        got = est.samples_of(rows)
+        self.assertEqual(got, [{"project": "p", "size": "L", "min": 100.0, "items": 7, "est": None}])
+
+    def test_cost_report_records_the_state_the_run_was_planned_in(self):
+        cost = load("cost_report_state", "cost-report.py")
+        run_dir = load("run_dir_state", "run_dir.py")
+        store = tempfile.mkdtemp()
+        root = os.path.join(tempfile.mkdtemp(), "my-repo")
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": store}):
+            folder = run_dir.run_dir(root, "s1", create=True)
+            path = os.path.join(folder, "s1-plan.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"units": [unit(1)], "confidence": {"state": "warming", "measured": 4}}, f)
+            self.assertEqual(cost.estimate_state("s1", root), "warming")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"units": [unit(1)]}, f)                     # a plan from before the states
+            self.assertIsNone(cost.estimate_state("s1", root))
+
+
+if __name__ == "__main__":
+    unittest.main()

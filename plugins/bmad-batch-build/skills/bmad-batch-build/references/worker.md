@@ -68,8 +68,10 @@ code itself is written by the `<agents>haiku-implementer` agent that the worktre
 - `<agents>`: the agent name prefix from SKILL.md (`bmad-batch-build:` or empty),
   or `general-purpose` in fallback mode
 - `<name>`: `<slug>-<n>`
-- `<budget>` and `<estimate>`: the unit's `budget` and `p50` under `unit_estimates` in the
-  plan file, in minutes
+- `<budget>` and `<estimate>`: the unit's `budget` (as `<n> min`) and `p50`
+  under `unit_estimates` in the plan file. When the unit's `cut` there is
+  `false` (a cold project: its estimates are not measured yet), `<budget>` is
+  `none`, so no estimate stops the unit
 - `<size>`: the unit's size from the split (S, M or L)
 - `<planner>`: the unit's `planner` under `unit_estimates` in the plan file
   (`opus`, or `sonnet` for an S, low-risk unit when the profile sets
@@ -96,7 +98,7 @@ Planner: <planner>
 Risk: <risk>   (the review layers' `Run only when` lines read this, and Size: when there is no Risk:)
 Intake: <intake>
 Interface changes: <iface>
-Budget: <budget> min (about <estimate> expected). Run `date +%s` first and keep the number.
+Budget: <budget> (about <estimate> min expected). Run `date +%s` first and keep the number.
 
 Project root: <wt>   (a git worktree on branch <branch>, which you create in step 0)
 Work only inside <wt>. Never read, edit or run anything elsewhere in <root> (the main checkout) or in another worktree.
@@ -199,8 +201,8 @@ Work only inside <wt>. Never read, edit or run anything elsewhere in <root> (the
       agent's notification reaches it.
    A spec written after the code, or a skipped review, fails the gate and the
    unit is not merged.
-   Budget: before you start any further fix round, compare `date +%s` with the
-   number you kept. Once the budget is used up, start no new round: finish the
+   Budget: unless your Budget line says none, before you start any further
+   fix round, compare `date +%s` with the number you kept. Once the budget is used up, start no new round: finish the
    one you are in, record the findings still open in the spec's review log as
    deferred, and list them under REMAINING in your reply. The orchestrator
    builds them as a unit of their own; a unit that runs on past its budget
