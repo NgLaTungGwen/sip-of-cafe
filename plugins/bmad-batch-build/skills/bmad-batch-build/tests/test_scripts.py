@@ -37,6 +37,7 @@ def load(name, file):
 
 
 waves = load("plan_waves", "plan-waves.py")
+est = load("estimate", "estimate.py")
 straggler = load("straggler", "straggler.py")
 journal = load("journal", "journal.py")
 log_event = load("log_event", "log-event.py")
@@ -144,44 +145,45 @@ class PlanEstimates(unittest.TestCase):
     took 315 min, and nothing in the plan could say so."""
 
     def model(self, rows=()):
-        return waves.calibration(rows=list(rows))
+        return est.calibration(rows=list(rows))
 
     def test_items_drive_the_minutes_and_size_is_the_fallback(self):
         m = self.model()
-        self.assertEqual(waves.unit_minutes(unit(1, "S"), m), 50)
-        self.assertEqual(waves.unit_minutes(dict(unit(1, "S"), items=21), m), 86)   # 21 findings: 85 min
-        self.assertEqual(waves.unit_minutes(dict(unit(1, "S"), items=46), m), 141)  # 46 findings: 140 min
+        self.assertEqual(est.unit_minutes(unit(1, "S"), m), 50)
+        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=21, kind="finding"), m), 86)   # 85 min
+        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=46, kind="finding"), m), 141)  # 140 min
 
     def test_a_huge_file_adds_minutes(self):
         d = tempfile.mkdtemp()
         with open(os.path.join(d, "route.ts"), "w") as f:
             f.write("x\n" * 6500)
-        u = dict(unit(7, "L"), items=64, files=["route.ts"])
-        self.assertAlmostEqual(waves.unit_minutes(u, self.model(), d), 315, delta=20)  # measured: 315
+        u = dict(unit(7, "L"), items=64, kind="finding", files=["route.ts"])
+        self.assertAlmostEqual(est.unit_minutes(u, self.model(), d), 315, delta=20)  # measured: 315
 
     def test_one_measurement_already_moves_the_estimate(self):
         rows = [{"project": "a", "unit_minutes": [{"id": 1, "size": "M", "min": 300}]}]
-        m = self.model(rows)
-        self.assertEqual(m["size"]["M"], 150)        # (1 x 300 + 3 x 100) / 4
-        self.assertEqual(m["size"]["S"], 50)
-        self.assertIn("measured n=1", m["source"]["M"])
+        m = est.calibration("a", rows)
+        self.assertEqual(m["size"]["ac"]["M"], 150)        # (1 x 300 + 3 x 100) / 4
+        self.assertEqual(m["size"]["ac"]["S"], 50)
+        self.assertEqual(m["size_source"]["ac"]["M"], "1 in a")
 
-    def test_a_projects_own_runs_count_on_top_of_all_runs(self):
+    def test_a_projects_own_runs_train_its_model_and_no_other(self):
         rows = [{"project": "big", "unit_minutes": [{"id": i, "size": "M", "min": 300}]} for i in range(3)] + \
                [{"project": "small", "unit_minutes": [{"id": 9, "size": "M", "min": 40}]}]
-        a, b = waves.calibration("big", rows), waves.calibration("small", rows)
-        self.assertGreater(a["size"]["M"], b["size"]["M"])
+        a, b = est.calibration("big", rows), est.calibration("small", rows)
+        self.assertEqual(a["size"]["ac"]["M"], 200)        # (3 x 300 + 3 x 100) / 6
+        self.assertEqual(b["size"]["ac"]["M"], 85)         # (1 x 40 + 3 x 100) / 4: big's runs count for nothing
 
     def test_minutes_per_item_are_learned(self):
-        rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 5 * 20, "items": 20}
-                                                   for i in range(1, 6)]}]
-        self.assertGreater(self.model(rows)["per_item"], waves.PER_ITEM)
+        rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 5 * 20, "items": 20,
+                                                    "kind": "finding"} for i in range(1, 6)]}]
+        self.assertGreater(est.calibration("a", rows)["rate"]["finding"], est.KIND_RATE["finding"])
 
     def test_the_spread_is_a_default_until_there_are_measurements(self):
-        self.assertEqual(self.model()["spread"], waves.SPREAD)
+        self.assertEqual(self.model()["spread"], est.COLD_SPREAD)  # nothing measured: cold
         rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "M", "min": m} for i, m in
                                                    enumerate([100, 100, 100, 100, 100, 400, 400, 400], 1)]}]
-        self.assertGreater(self.model(rows)["spread"], waves.SPREAD)
+        self.assertGreater(est.calibration("a", rows)["spread"], est.COLD_SPREAD)
 
     def test_a_budget_is_twice_the_estimate_and_at_least_an_hour_over(self):
         self.assertEqual((waves.budget(200), waves.budget(20)), (400, 80))
@@ -282,7 +284,8 @@ class PlanEstimates(unittest.TestCase):
         self.assertIn("Critical path: 1 → 2", out)
         self.assertIn("budget", out)
         self.assertGreater(saved["estimate_p80"], saved["estimate"])
-        self.assertEqual(saved["unit_estimates"]["1"]["budget"], waves.budget(saved["unit_estimates"]["1"]["p50"]))
+        e = saved["unit_estimates"]["1"]
+        self.assertEqual(e["budget"], waves.budget(e["p50"], e["p80"], "cold"))
         self.assertEqual(saved["critical_path"]["units"], [1, 2])
 
     def test_the_script_chains_units_that_share_a_file_and_saves_it(self):
@@ -3472,11 +3475,13 @@ class Scheduling(unittest.TestCase):
 
     def test_the_plan_uses_the_mode_p80_and_budgets_cover_it(self):
         d = tempfile.mkdtemp()
-        write_jsonl(os.path.join(d, "runs.jsonl"), [lane_run(r) for r in (1.0, 1.2, 1.5, 2.0, 3.0)])
+        measured = {"project": "p", "unit_minutes": [{"id": i, "size": "M", "min": 100} for i in (1, 2, 3)]}
+        write_jsonl(os.path.join(d, "runs.jsonl"), [measured] + [lane_run(r) for r in (1.0, 1.2, 1.5, 2.0, 3.0)])
         path = os.path.join(d, "plan.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"units": [unit(1), unit(2, deps=[1])]}, f)
-        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), path, "--root", d],
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "plan-waves.py"), path, "--root", d,
+                            "--project", "p"],
                            capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, BMAD_RUNS_DIR=d))
         self.assertEqual(r.returncode, 0, r.stderr)
         saved = json.load(open(path, encoding="utf-8"))
@@ -4004,6 +4009,21 @@ class Intake(unittest.TestCase):
         self.assertEqual(sum(" U3 " in ln for ln in lines), 15)
         self.assertFalse(os.path.exists(f + ".lock"))
 
+    def test_to_plan_carries_a_units_kind_line(self):
+        path = self.new()
+        self.fill(path, Units=FILLED_INTAKE["Units"].replace("  kind change\n", "  kind finding\n"))
+        plan = os.path.join(self.runs, "demo-plan.json")
+        with open(plan, "w", encoding="utf-8") as f:   # an earlier kind of a unit whose line is gone
+            json.dump({"units": [{"id": "2", "kind": "bug"}]}, f)
+        self.assertEqual(self.run_intake("to-plan", path, plan).returncode, 0)
+        u1, u2 = json.load(open(plan, encoding="utf-8"))["units"]
+        self.assertEqual(u1["kind"], "finding")
+        self.assertNotIn("kind", u2)
+        # "kind change" (or none) is not an estimator kind: plan-waves.py defaults it.
+        self.fill(path)
+        self.run_intake("to-plan", path, plan)
+        self.assertNotIn("kind", json.load(open(plan, encoding="utf-8"))["units"][0])
+
     def test_to_plan_feeds_plan_waves_and_prints_set_mode(self):
         path = self.ready()
         plan = os.path.join(self.runs, "demo-plan.json")
@@ -4047,7 +4067,7 @@ class Intake(unittest.TestCase):
                                  {"id": 2, "title": "b", "size": "S", "depends_on": [1], "reason": "old"}])
         self.assertEqual([(u["id"], u["size"], u["depends_on"]) for u in units], [(1, "XL", []), (2, "S", [1])])
         self.assertEqual(units[1]["reason"], "old")
-        self.assertEqual(waves.unit_minutes(units[0], waves.calibration(rows=[])), 160)
+        self.assertEqual(est.unit_minutes(units[0], est.calibration(rows=[])), 160)
         self.assertTrue(any("XL" in s for s in waves.too_big(units)))
 
     def test_scenarios_come_only_from_the_scenario_writer(self):

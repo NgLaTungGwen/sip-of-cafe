@@ -27,7 +27,9 @@ A unit is one line, with optional indented lines under it:
 
     - U1 <title> | size M | risk low | depends on: - | touches: a.ts, b.ts | ACs: AC-1, AC-2 | items: 3
 
-Sizes S/M/L/XL, risk low/med/high. `depends on:` is `-` or unit ids, each with
+Sizes S/M/L/XL, risk low/med/high. An indented `kind <kind>` line under a unit
+says what its items are: `bug`, `finding`, `refactor` or `ac` (a feature or
+change, the default); `to-plan` carries it as the plan's "kind". `depends on:` is `-` or unit ids, each with
 an optional `(reason)`. A field that still holds a `<...>` placeholder counts
 as empty, so the template `new` writes is NOT READY until it is filled.
 Architecture (C4) needs at least one ```mermaid block that starts with a C4
@@ -71,6 +73,8 @@ import re
 import stat
 import sys
 import time
+
+from estimate import KIND_RATE
 
 HEADINGS = ("Source prompt", "Goal", "Non-goals", "Acceptance criteria", "Shared interfaces", "Units",
             "Coupling map", "Architecture (C4)", "Mode decision", "Verification scenarios", "Assumptions and defaults applied",
@@ -266,6 +270,16 @@ def parse_deps(value):
     return deps
 
 
+def kind_line(lines):
+    """The kind an indented `kind <kind>` line under a unit names, when it is
+    one plan-waves.py knows (estimate.KIND_RATE), else None."""
+    for line in lines:
+        m = re.match(r"\s+kind:?\s+(\w+)", line, re.I)
+        if m and m.group(1).lower() in KIND_RATE:
+            return m.group(1).lower()
+    return None
+
+
 def units(text):
     """One dict per real unit line (a unit whose title is a placeholder is not one)."""
     out = []
@@ -276,7 +290,7 @@ def units(text):
         if not m or empty(m.group(2)):
             continue
         u = {"id": norm_unit(m.group(1)), "title": m.group(2).strip(), "size": "", "risk": "", "deps": [],
-             "touches": [], "acs": [], "items": 0, "block": "\n".join(entry)}
+             "touches": [], "acs": [], "items": 0, "kind": kind_line(entry[1:]), "block": "\n".join(entry)}
         for p in parts[1:]:
             key, _, val = p.partition(":") if ":" in p else p.partition(" ")
             key, val = key.strip().lower(), val.strip()
@@ -461,10 +475,13 @@ def cmd_to_plan(a):
         uid = u["id"][1:]
         unit = {k: v for k, v in before.get(uid, {}).items()}
         unit.pop("reason", None)
+        unit.pop("kind", None)
         unit.update({"id": uid, "title": u["title"], "size": u["size"], "risk": u["risk"],
                      "depends_on": [{"id": d["id"][1:] if d["id"].startswith("U") else d["id"],
                                      "reason": d["reason"]} for d in u["deps"]],
                      "files": u["touches"], "items": u["items"], "acs": u["acs"]})
+        if u["kind"]:
+            unit["kind"] = u["kind"]
         out.append(unit)
     old["units"] = out
     old["intake"] = os.path.abspath(a.intake).replace("\\", "/")

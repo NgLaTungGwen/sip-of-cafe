@@ -70,6 +70,7 @@ at least that often.
 | `max_turns`, `turn_budget_hit` | Most turns per role; roles that hit their turn budget |
 | `by_role` | Per role: `agents`, `turns`, `ktok_ctx_per_turn`, `read`, `grep_glob`, `bash_other` |
 | `system_map` | `ok`, `stale`, `none` or null: the system-map check for the split |
+| `estimate_state` | `cold`, `warming`, `calibrated` or null: how far plan-waves.py's estimates for the project were measured when the run was planned (null before the states) |
 | `hardware` | `os`, `cpus`, `ram_gb` |
 | `journal_counts` | Problems per kind: `tool_error`, `skill_issue`, `gate_failed`, `gate_escape`, `missing_reply`, `resume`, `synthesis`, ... |
 | `skill_issue_count` | Problems the agents reported about the skill |

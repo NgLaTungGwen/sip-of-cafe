@@ -3,6 +3,7 @@
 usage: python plan-waves.py <plan.json> [--busy] [--max-parallel N] [--no-tests]
                             [--root <repo>] [--project <name>] [--long <min>]
        python plan-waves.py --accuracy [--project <name>]
+       python plan-waves.py --recalibrate <plan.json> <next wave> [<unit>=<minutes> ...]
 
 plan.json is written by the orchestrator at the split, next to the run file
 (<slug>-plan.json in the run folder, run_dir.py):
@@ -23,7 +24,8 @@ it), a **Set mode:** line follows the Mode line: the intake.py set-mode
 command, ready to paste, with the reason for the mode.
 
 A unit may also carry "items", the number of separate things it must fix or
-build (findings, work items, acceptance criteria), and "files", the source
+build, "kind", what those items are (finding, ac, bug or refactor; ac when
+missing, and written back), and "files", the source
 files those items are in, relative to --root. They feed the time estimate, the
 split check and the same-file check below.
 
@@ -49,7 +51,8 @@ round then runs the cheaper way for itself, by the same rule as a whole run:
                     until there are three)
 
 A wave of 2 to 4 units runs in parallel when that is more than the margin
-faster (20 min, 40 when --busy), a tie going to lane. A wave of 5 or more is
+faster (20 min, 40 when --busy; times p80 factor / 1.6 for a calibrated
+project), a tie going to lane. A cold project compares the p80s instead. A wave of 5 or more is
 parallel. With no dependencies this is exactly the old lane/parallel choice;
 with a single chain it is lane.
 
@@ -72,23 +75,38 @@ wrote their log in the last 15 minutes. The cap also fits the RAM: at most
 percentile of heavy.sh's measured test-suite peaks, or BMAD_UNIT_PEAK_MB),
 and at least 1; the plan's "parallel cap" line says which limit applied.
 
-Unit minutes. With "items", a unit takes 40 min plus 2.2 min per item, plus 30
-min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
-units of 21 to 46 findings took 85 to 140 min; one with 64 findings and a
-6500-line file took 315). Without items, its size: S 50, M 100, L 160. Every
-number is blended with recorded runs (~/.claude/bmad-batch-runs/runs.jsonl,
-each row's unit_minutes) from the first measurement on: (n x measured median +
-3 x prior) / (n + 3), first over all projects, then over this project's own
-runs (--project, else the folder name of --root).
+Unit minutes. With "items", a unit takes its project's fixed cost (40 min
+until estimate.py measures it from the repository's installs and test runs in
+events.jsonl) plus its kind's minutes per item (finding 2.2, ac 10, bug 8,
+refactor 5 until measured), plus 30 min per 1000 lines of every file over 2500
+lines (sonar-zero-5, 2026-11-07: units of 21 to 46 findings took 85 to 140
+min; one with 64 findings and a 6500-line file took 315). Without items, its
+size: S 50, M 100, L 160. Only this project's own recorded units
+(~/.claude/bmad-batch-runs/runs.jsonl, each row's unit_minutes; --project,
+else the folder name of --root) train its numbers, from the first one on:
+(n x measured median + 3 x prior) / (n + 3). From 8 units with items on, its
+base and rates are fitted by median slopes. Other projects with the same
+profile stack (package manager, suite command, test runner; stored in
+models/<project>.json in the run store) move a kind's prior by their units of
+that kind, counting as at most 3 units; any other project counts for nothing.
 
 A single number hides the tail, so every estimate also comes with a p80. Once
-5 recorded runs of the chosen mode had workers, it is the estimate times the
-ceil((n+1) x 0.8)-th smallest of their active minutes (wall minus user wait)
-over estimate, at most 5x; the units' p80s use the same factor. Until then,
-unit times scaled by the measured p80/p50 ratio of recorded units (1.6 until
-there are 5), run through the same schedule. sonar-zero-5 was estimated at 6 h
-and took 13.4 h. Each unit gets a budget, twice its estimate, at least 60 min
-over it and 30 min past its p80; straggler.py compares a running unit with it.
+5 recorded runs of this project in the chosen mode had workers, it is the
+estimate times the ceil((n+1) x 0.8)-th smallest of their active minutes
+(wall minus user wait) over estimate, at most 5x; the units' p80s use the
+same factor. Until then, unit times scaled by the order statistic of the
+project's units over what the model says of them (2.5 until measured, the
+prior they are blended with), run through the same schedule. sonar-zero-5 was
+estimated at 6 h and took 13.4 h. Each unit gets a budget, twice its
+estimate, at least 60 min over it and 30 min past its p80; straggler.py
+compares a running unit with it.
+
+Every estimate has a confidence state, from this project's measured units:
+cold (fewer than 3: p80 2.5x, budgets are notes and never cut a unit, the
+mode compares p80s), warming (3 or more: budgets 1.25x wider) or calibrated
+(more than 10 and the recorded estimates beat the project's median). The Mode
+line names it, plan.json keeps it ("confidence", and "cut" per unit) and the
+recorded run keeps it ("estimate_state").
 
 A batch run pays a fixed cost per unit (worktree, install, spec, plan, coder,
 reviewers, gate) and per parallel wave (merge and verify), which only pays off
@@ -132,11 +150,23 @@ run (**Straggler risk**), the chosen mode, the Mode line for the approval table
 and, when one applies, an Advice line. Writes the schedule back into plan.json
 ("waves", "mode", "estimate", "estimate_p80", "unit_estimates", ...).
 
+--recalibrate, before each wave after the first, records the minutes of the
+units that have finished (sent to gated) in plan.json ("measured"), counts
+them as this project's units, and re-estimates the p50, p80, budget and cut
+of every unit of that wave and later ones not yet measured. The waves and the
+mode stay as approved; units already run keep their estimates.
+
 --accuracy compares recorded units with their estimate (the one the plan gave
-when recorded, else today's model) and says whether the estimates run low,
-then whole runs per mode: active minutes over the estimate, for runs that had
-workers.
+when recorded, else today's model) and says whether the estimates run low;
+then, per project, the mean log error of the recorded estimates against the
+naive baseline (the median of the project's units before each one), which is
+the accuracy gate: a project whose estimates lose to it over 5 or more units
+gets "cut": false, as a cold one does; then whole runs per mode: active
+minutes over the estimate, for runs that had workers. A project whose latest
+5 estimates erred 1.5x more than the ones before is drifting: only its latest
+8 units train its model, and it is not calibrated.
 """
+import datetime as dt
 import json
 import math
 import os
@@ -144,7 +174,11 @@ import re
 import statistics
 import sys
 
-DEFAULT = {"S": 50, "M": 100, "L": 160}
+from estimate import (BEAT_MIN, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, calibration,
+                      command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model,
+                      order_stat, read_jsonl, read_profile, samples_of, save_model, size_key, stack_of, stacks,
+                      unit_minutes)
+
 WARM = 10        # saved per lane unit after the first
 MERGE = 50       # a parallel wave's merge and verify
 RUN = 30         # preparation and the final verify, once per run
@@ -154,126 +188,28 @@ MAX_PARALLEL = SUBAGENT_LIMIT // PER_WORKER  # workers in one parallel wave: 4
 RESERVE_MB = 2048    # RAM the machine keeps for itself when capping workers by memory
 UNIT_PEAK_MB = 3000  # RAM one worker's unit peaks at (its suite, dev server, DB), unless measured
 SYNTH = 60           # minutes synthesis takes to merge and verify a lane, unless recorded (median 56, 36 runs)
-SPREAD_CAP = 5.0     # the most a p80 factor may be (lane runs measured 4.75x on 2026-11-15)
 MIN_RATIOS = 5       # recorded runs of a mode before its own p80 replaces the factor
-K = 3                # recorded runs count against this many prior ones
-BASE_ITEMS = 40      # minutes before the first item (worktree, install, spec, plan)
-PER_ITEM = 2.2      # minutes per item (sonar-zero-5: 21 -> 85 min, 46 -> 140 min)
-BIG_FILE = 2500      # lines
-BIG_FILE_MIN = 30    # minutes per 1000 lines over BIG_FILE (6500 lines -> 315 min at 64 items)
-SPREAD = 1.6         # p80 / p50 until there are measured units
 HEAVY_SHARE = 0.35   # of a unit's time spent in heavy commands, unless suite times say
 BUDGET = 2.0         # a unit's budget, times its estimate
+WARMING_MARGIN = 1.25  # a warming project's budgets, times the calibrated budget: room for its wider error
+MARGIN_SPREAD = 1.6  # the p80 factor the 20/40 min mode margins were set for; a calibrated spread scales them
 LONG = 240           # minutes: from here on, compare with building directly
 LONG_P80 = 360       # minutes: from here on, ship the first waves on their own
 DIRECT_SHARE = 0.65  # of a unit's minutes that one session building it directly still needs
 
 
-def store():
-    return os.environ.get("BMAD_RUNS_DIR") or os.path.expanduser("~/.claude/bmad-batch-runs")
-
-
-def read_jsonl(name):
-    rows, path = [], os.path.join(store(), name)
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    rows.append(json.loads(line))
-                except ValueError:
-                    continue
-    return rows
-
-
-def samples_of(rows):
-    """One dict per measured unit of the recorded runs."""
-    out = []
-    for r in rows:
-        for u in r.get("unit_minutes") or []:
-            if u.get("size") in DEFAULT and u.get("min"):
-                out.append({"project": r.get("project"), "size": u["size"], "min": u["min"],
-                            "items": u.get("items") or 0, "est": u.get("est")})
-    return out
-
-
-def blend(prior, got):
-    """Recorded values move the prior from the first one on, a median at a time."""
-    if not got:
-        return prior
-    return (len(got) * statistics.median(got) + K * prior) / (len(got) + K)
+def budget(minutes, p80=None, state=None):
+    """Twice the estimate and at least an hour over it, and never less than
+    half an hour past the p80: straggler.py says Slow past the p80 and
+    Straggler past the budget, so a budget under the p80 skips Slow. A
+    warming project's budget is WARMING_MARGIN times that."""
+    b = max(round(BUDGET * minutes), minutes + 60, round(p80) + 30 if p80 else 0)
+    return round(b * WARMING_MARGIN) if state == "warming" else b
 
 
 def quantile(values, q):
     s = sorted(values)
     return s[max(math.ceil(q * len(s)) - 1, 0)]
-
-
-def calibration(project=None, rows=None):
-    """The model of unit minutes: size minutes, minutes per item, p80/p50."""
-    samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
-    mine = [s for s in samples if project and s["project"] == project]
-    size, source = {}, {}
-    for name, default in DEFAULT.items():
-        g = [s["min"] for s in samples if s["size"] == name]
-        p = [s["min"] for s in mine if s["size"] == name]
-        size[name] = round(blend(blend(default, g), p))
-        source[name] = "default" if not g else f"measured n={len(g)}" + (f", {len(p)} in {project}" if p else "")
-
-    def rates(group):
-        return [(s["min"] - BASE_ITEMS) / s["items"] for s in group if s["items"] and s["min"] > BASE_ITEMS + 10]
-    g, p = rates(samples), rates(mine)
-    per_item = min(max(blend(blend(PER_ITEM, g), p), 0.5), 8.0)
-    ratios = []
-    for name in DEFAULT:
-        got = [s["min"] for s in samples if s["size"] == name]
-        if len(got) >= 3:
-            m = statistics.median(got)
-            ratios += [x / m for x in got]
-    spread = SPREAD
-    if len(ratios) >= 5:
-        q = min(max(quantile(ratios, 0.8), 1.2), SPREAD_CAP)
-        spread = (len(ratios) * q + K * SPREAD) / (len(ratios) + K)
-    return {"size": size, "source": source, "per_item": per_item,
-            "per_item_source": f"measured n={len(g)}" if g else "default", "spread": round(spread, 2),
-            "units": len(samples)}
-
-
-def file_lines(root, path):
-    try:
-        with open(os.path.join(root, path), "rb") as fh:
-            return sum(1 for _ in fh)
-    except OSError:
-        return 0
-
-
-def unit_minutes(u, model, root=None):
-    """A unit's expected minutes: from its items (and big files) when it has
-    them, else from its size."""
-    items = u.get("items") or 0
-    if items <= 0:
-        return model["size"][size_key(u)]
-    t = BASE_ITEMS + model["per_item"] * items
-    if root:
-        for f in u.get("files") or []:
-            n = file_lines(root, f)
-            if n > BIG_FILE:
-                t += BIG_FILE_MIN * (n - BIG_FILE) / 1000
-    return max(30, round(t))
-
-
-def budget(minutes, p80=None):
-    """Twice the estimate and at least an hour over it, and never less than
-    half an hour past the p80: straggler.py says Slow past the p80 and
-    Straggler past the budget, so a budget under the p80 skips Slow."""
-    return max(round(BUDGET * minutes), minutes + 60, round(p80) + 30 if p80 else 0)
-
-
-def order_stat(values, q=0.8):
-    """The ceil((n+1) q)-th smallest value: a p80 that n samples cover with
-    80% confidence for the next one (conformal quantile). For n up to 8 that
-    is the largest value."""
-    s = sorted(values)
-    return s[min(math.ceil((len(s) + 1) * q), len(s)) - 1]
 
 
 def run_ratios(rows, project=None):
@@ -294,11 +230,11 @@ def run_ratios(rows, project=None):
     return out
 
 
-def mode_spread(mode, rows, fallback):
-    """The p80 factor for a run of this mode: the order statistic of its
-    recorded actual/estimate ratios once there are MIN_RATIOS of them, else
-    the unit spread. Returns (factor, source)."""
-    got = run_ratios(rows).get(mode, [])
+def mode_spread(mode, rows, fallback, project=None):
+    """The p80 factor for a run of this mode: the order statistic of the
+    project's recorded actual/estimate ratios once there are MIN_RATIOS of
+    them, else the unit spread. Returns (factor, source)."""
+    got = run_ratios(rows, project).get(mode, [])
     if len(got) < MIN_RATIOS:
         return fallback, f"unit spread ({len(got)} {mode} run(s) recorded, {MIN_RATIOS} needed)"
     q = min(max(order_stat(got), 1.0), SPREAD_CAP)
@@ -315,15 +251,7 @@ def synthesis_minutes(rows):
 def suite_minutes(root):
     """Median minutes of this repository's successful test commands, from the
     heavy-command log, once there are three."""
-    if not root:
-        return None
-    base = os.path.normpath(root).replace("\\", "/").lower()
-    got = []
-    for e in read_jsonl("events.jsonl"):
-        cwd = (e.get("cwd") or "").replace("\\", "/").lower()
-        if e.get("rc") == 0 and e.get("sec") and cwd.startswith(base) and \
-                re.search(r"vitest|bun test|npm (run )?test|jest|pytest|--coverage", e.get("cmd") or ""):
-            got.append(e["sec"] / 60)
+    got = command_minutes(root, is_suite)
     return statistics.median(got) if len(got) >= 3 else None
 
 
@@ -541,20 +469,28 @@ def parallel_cap(others):
 
 
 def plan(units, busy=False, minutes=None, max_par=MAX_PARALLEL, times=None, queue=None, heavy=HEAVY_SHARE,
-         synth=SYNTH):
+         synth=SYNTH, choose=None, spread=None):
+    """The schedule and the whole-run estimates. Each wave runs as a lane or in
+    parallel by comparing the times in choose (default: times; a cold project
+    passes its p80s), with the margin times spread / MARGIN_SPREAD when a
+    calibrated project passes its spread."""
     minutes = minutes or DEFAULT
     t = times or {u["id"]: minutes[size_key(u)] for u in units}
+    c = choose or t
     queue = queue or (lambda k: 1.0)
-    margin = 40 if busy else 20
+    margin = (40 if busy else 20) * (spread / MARGIN_SPREAD if spread else 1)
     levels = waves_of(units)
-    waves = rounds_of(units, t, max_par)
+    waves = rounds_of(units, c, max_par)
     schedule, total, first = [], RUN, True
+
+    def lane_par(ts, k):
+        return (sum(ts) - WARM * (k - (1 if first else 0)),
+                round(max(ts) * (1 + heavy * (queue(k) - 1))) + MERGE)
     for wave in waves:
         k = len(wave)
-        ts = [t[u["id"]] for u in wave]
-        lane = sum(ts) - WARM * (k - (1 if first else 0))
-        par = round(max(ts) * (1 + heavy * (queue(k) - 1))) + MERGE
-        if (k >= 5 and k <= max_par) or (k >= 2 and par + margin < lane):
+        lane, par = lane_par([t[u["id"]] for u in wave], k)
+        lane_c, par_c = lane_par([c[u["id"]] for u in wave], k)
+        if (k >= 5 and k <= max_par) or (k >= 2 and par_c + margin < lane_c):
             how, wt = "parallel", par
         else:
             how, wt = "lane", lane
@@ -688,7 +624,7 @@ def too_big(units, root=None):
     return out
 
 
-def mode_line(units, result, p80=None):
+def mode_line(units, result, p80=None, state=None):
     deps = [f"{u['id']}←{','.join(map(str, u['depends_on']))} ({u.get('reason') or 'no reason given'})"
             for u in units if u.get("depends_on")]
     shape = " → ".join(
@@ -697,7 +633,7 @@ def mode_line(units, result, p80=None):
     par = (f"parallel ≈{result['parallel']} min" if result["parallel"]
            else f"all in parallel exceeds the cap of {result['capped']} workers" if result.get("capped")
            else "parallel not possible")
-    spread = f", p80 ≈{p80} min" if p80 else ""
+    spread = (f", p80 ≈{p80} min" if p80 else "") + (f", {state} estimate" if state else "")
     line = (f"Mode: {result['mode']} (≈{result['estimate']} min{spread}; lane ≈{result['lane']} min, {par}, "
             f"waves ≈{result['waves_total']} min). Order: {shape}.")
     if deps:
@@ -706,8 +642,14 @@ def mode_line(units, result, p80=None):
 
 
 def accuracy(project=None, rows=None):
-    """How the estimates compared with the recorded unit minutes."""
-    samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
+    """How the estimates compared with the recorded unit minutes, overall
+    and per project against that project's naive baseline (the accuracy
+    gate: a project's estimates cut units only while they beat it)."""
+    rows = read_jsonl("runs.jsonl") if rows is None else rows
+    samples = samples_of(rows)
+    by_project = {}
+    for s in samples:
+        by_project.setdefault(s["project"], []).append(s)
     if project:
         samples = [s for s in samples if s["project"] == project] or samples
     if not samples:
@@ -720,7 +662,7 @@ def accuracy(project=None, rows=None):
         if est:
             recorded += 1
         else:
-            est = unit_minutes({"size": s["size"], "items": s["items"]}, model)
+            est = unit_minutes({"size": s["size"], "items": s["items"], "kind": s["kind"]}, model)
         r = s["min"] / est
         ratios.append(r)
         by_size.setdefault(s["size"], []).append(r)
@@ -736,7 +678,18 @@ def accuracy(project=None, rows=None):
     for size in DEFAULT:
         if size in by_size:
             lines.append(f"  {size}: n={len(by_size[size])}, median {statistics.median(by_size[size]):.2f}x")
-    by_mode = run_ratios(read_jsonl("runs.jsonl") if rows is None else rows, project)
+    lines.append("  per project, mean |log(actual/estimate)| of the recorded estimates against the project's "
+                 "median so far (lower is better):")
+    for name in sorted(by_project, key=str):
+        if project and name != project:
+            continue
+        err, base, k = errors(by_project[name])
+        verdict = {"beats": "beats the baseline, so its estimates may cut units",
+                   "worse": "does not beat the baseline, so its estimates never cut a unit",
+                   "unproven": f"needs {BEAT_MIN} units with a recorded estimate to tell"}[gate(by_project[name])]
+        nums = f"estimate {err:.2f}, baseline {base:.2f} over {k} unit(s); " if k else ""
+        lines.append(f"    {name}: {nums}{verdict}" + ("; drifting" if drifting(by_project[name]) else ""))
+    by_mode = run_ratios(rows, project)
     if by_mode:
         n_runs = sum(len(v) for v in by_mode.values())
         lines.append(f"  whole runs: {n_runs} with workers and an estimate, active minutes (wall - user wait)/estimate:")
@@ -750,8 +703,9 @@ def accuracy(project=None, rows=None):
 def normalize(units):
     """Accepts the plan intake.py to-plan writes as well as the older one, in
     place: ids "1" (or "U1") become 1, depends_on [{"id": "1", "reason": ".."}]
-    becomes [1] with the reasons joined into "reason", and an XL unit is
-    scheduled as L (it gets a Split line). Other keys, such as "risk" and
+    becomes [1] with the reasons joined into "reason", an XL unit is
+    scheduled as L (it gets a Split line), and a unit without a known "kind"
+    gets the default one (estimate.kind_of). Other keys, such as "risk" and
     "acs", pass through untouched."""
     def as_id(v):
         if isinstance(v, dict):
@@ -771,12 +725,9 @@ def normalize(units):
             u["reason"] = "; ".join(why)
         size = str(u.get("size") or "M").upper()
         u["size"] = size
+        u["kind"] = kind_of(u)
     return units
 
-
-def size_key(u):
-    """The size whose minutes the model has: XL is scheduled as L."""
-    return "L" if u.get("size") == "XL" else u.get("size")
 
 
 def set_mode_line(plan_path, line, result, cap_why, busy, hint=None):
@@ -803,19 +754,42 @@ def set_mode_line(plan_path, line, result, cap_why, busy, hint=None):
 def sonnet_planner_on(root):
     """True when the project profile at <root> opts into Sonnet planners.
     Fails closed: no root, no profile or an unreadable one keeps Opus."""
-    if not root:
-        return False
-    try:
-        with open(os.path.join(root, ".claude", "bmad-batch-project.json"), encoding="utf-8") as fh:
-            return json.load(fh).get("sonnet_planner") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    return (read_profile(root) or {}).get("sonnet_planner") is True
 
 
 def planner_of(unit, sonnet_on):
     """The planner model for one unit: sonnet only for an S unit of low risk."""
     small = unit.get("size") == "S" and str(unit.get("risk") or "").lower() == "low"
     return "sonnet" if sonnet_on and small else "opus"
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def project_model(root, project, rows):
+    """(model, fixed-cost source, what to store in models/<project>.json) for
+    this project: its profile stack, the fixed cost measured from the event
+    log, and its recorded units. A changed profile fingerprint (re-detected
+    after PROFILE stale) re-measures the fixed cost from the commands logged
+    since."""
+    prof = read_profile(root)
+    stored = load_model(project) if project else {}
+    fingerprint = (prof or {}).get("fingerprint")
+    since = stored.get("fixed_since")
+    if stored and stored.get("fingerprint") != fingerprint:
+        since = now()
+    fixed, fixed_src = fixed_cost(root, prof, since=since)
+    stack = stack_of(prof)
+    model = calibration(project, rows, fixed, stack, stacks())
+    return model, fixed_src, {"stack": stack, "fingerprint": fingerprint, "fixed_since": since}
+
+
+def estimates(t, spread, state, cut):
+    """{unit id: {p50, p80, budget, cut}} for unit minutes t; cut is the
+    model's: whether its budgets may stop a unit."""
+    return {i: {"p50": m, "p80": round(m * spread), "budget": budget(m, round(m * spread), state), "cut": cut}
+            for i, m in t.items()}
 
 
 def opt(args, name, default=None):
@@ -826,6 +800,8 @@ def main(args):
     if not args:
         print(__doc__)
         return 2
+    if args[0] == "--recalibrate":
+        return recalibrate(args[1:])
     if "--accuracy" in args:
         for line in accuracy(opt(args, "--project")):
             print(line)
@@ -836,7 +812,8 @@ def main(args):
     root = opt(args, "--root")
     project = opt(args, "--project") or (os.path.basename(os.path.normpath(root)) if root else None)
     rows = read_jsonl("runs.jsonl")
-    model = calibration(project, rows)
+    model, fixed_src, keep = project_model(root, project, rows)
+    state = model["state"]
     others = other_active_runs()
     if "--max-parallel" in args:
         max_par, cap_why = int(opt(args, "--max-parallel")), "--max-parallel"
@@ -849,29 +826,44 @@ def main(args):
     heavy = heavy_share(units, t, suite_minutes(root))
     busy = "--busy" in args or others > 0
     synth = synthesis_minutes(rows)
-    result = plan(units, busy=busy, max_par=max_par, times=t, queue=queue, heavy=heavy, synth=synth)
-    # The p80 of a mode with enough recorded runs is their order statistic;
-    # until then the unit spread, run through the same schedule.
-    spread, spread_src = mode_spread(result["mode"], rows, model["spread"])
-    t80 = {i: round(m * spread) for i, m in t.items()}
+    if state == "cold":
+        # Nothing of this project is measured: the mode compares the p80s.
+        spread, spread_src = model["spread"], f"cold: fewer than {COLD_UNITS} units measured in {project}"
+        t80 = {i: round(m * spread) for i, m in t.items()}
+        result = plan(units, busy=busy, max_par=max_par, times=t, queue=queue, heavy=heavy, synth=synth, choose=t80)
+    else:
+        result = plan(units, busy=busy, max_par=max_par, times=t, queue=queue, heavy=heavy, synth=synth,
+                      spread=model["spread"] if state == "calibrated" else None)
+        # The p80 of a mode with enough recorded runs is their order statistic;
+        # until then the unit spread, run through the same schedule.
+        spread, spread_src = mode_spread(result["mode"], rows, model["spread"], project)
+        t80 = {i: round(m * spread) for i, m in t.items()}
     if spread_src.startswith("order"):
         p80 = round(result["estimate"] * spread)
     else:
         p80 = plan(units, busy=busy, max_par=max_par, times=t80, queue=queue, heavy=heavy, synth=synth)["estimate"]
+    unit_est = estimates(t, spread, state, model["cut"])
+    budgets = {i: e["budget"] for i, e in unit_est.items()}
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
         print(f"wave {i}: units {', '.join(map(str, w['units']))} — {w['run']}, ≈{w['minutes']} min")
-    print("unit minutes: " + ", ".join(f"{s} {model['size'][s]} ({model['source'][s]})" for s in DEFAULT)
-          + f"; per item {model['per_item']:.1f} ({model['per_item_source']}); p80 factor {spread} ({spread_src})"
-          + f"; synthesis of a lane ≈{synth} min")
-    print("estimates: " + ", ".join(f"unit {u['id']} ≈{t[u['id']]} min (budget {budget(t[u['id']], t80[u['id']])})"
-                                    for u in units))
+    kinds = sorted({u["kind"] for u in units})
+    print("unit minutes: " + "; ".join(f"{k} " + ", ".join(f"{s} {model['size'][k][s]} ({model['size_source'][k][s]})"
+                                                          for s in DEFAULT) for k in kinds)
+          + f"; before the first item {model['base']} ({model['base_source']}; {fixed_src}); per item "
+          + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})" for k in kinds)
+          + f"; p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
+    print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'}; "
+          f"against the project's median: {model['gate']})"
+          + (f"; drifting: only its latest {DRIFT_KEEP} units train it" if model["drift"] else "")
+          + ("; budgets are only notes, no unit is cut" if not model["cut"] else ""))
+    print("estimates: " + ", ".join(f"unit {u['id']} ≈{t[u['id']]} min (budget {budgets[u['id']]})" for u in units))
     path_ids, path_min = critical_path(units, t)
     print(f"Critical path: {' → '.join(map(str, path_ids))} ≈{path_min} min, the least the run can take.")
     risks = stragglers(units, t)
     for s in risks:
         print("Straggler risk: " + s + ".")
-    line = mode_line(units, result, p80)
+    line = mode_line(units, result, p80, state)
     print(line)
     set_mode = set_mode_line(path, line, result, cap_why, busy, data.get("intake"))
     if set_mode:
@@ -892,12 +884,67 @@ def main(args):
         print(f"Planner: sonnet for unit {', '.join(on_sonnet)} (S, low risk; profile sonnet_planner); "
               "opus for the rest.")
     data.update({"waves": result["waves"], "mode": result["mode"], "estimate": result["estimate"],
-                 "estimate_p80": p80, "unit_minutes_used": model["size"], "advice": advice, "split": split,
+                 "estimate_p80": p80, "unit_minutes_used": model["size"][DEFAULT_KIND], "advice": advice,
+                 "split": split,
                  "critical_path": {"units": path_ids, "minutes": path_min}, "stragglers": risks,
-                 "unit_estimates": {str(u["id"]): {"p50": t[u["id"]], "p80": t80[u["id"]],
-                                                   "budget": budget(t[u["id"]], t80[u["id"]]),
-                                                   "planner": planners[u["id"]]}
+                 "confidence": {"state": state, "measured": model["measured"], "project": project}, "root": root,
+                 "unit_estimates": {str(u["id"]): dict(unit_est[u["id"]], planner=planners[u["id"]])
                                     for u in units}})
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    if project:
+        save_model(project, dict(keep, state=state, measured=model["measured"], updated=now()))
+    return 0
+
+
+def recalibrate(args):
+    """--recalibrate <plan.json> <next wave> [<unit>=<minutes> ...]: records
+    the measured minutes of finished units in the plan ("measured"), counts
+    them as this project's units, and re-estimates the units of the next wave
+    and later ones that have not been measured. The waves and the mode, which
+    the user approved, stay as they are."""
+    try:
+        path, nxt = args[0], int(args[1])
+        data = json.load(open(path, encoding="utf-8"))
+        units = normalize(data["units"])
+        got = {}
+        for a in args[2:]:
+            uid, minutes = a.split("=")
+            got[str(int(uid))] = float(minutes)
+    except (IndexError, OSError, ValueError, KeyError) as e:
+        print(f"recalibrate: could not read its input ({e}); usage: plan-waves.py --recalibrate <plan.json> "
+              "<next wave> [<unit>=<minutes> ...]")
+        return 2
+    by_id = {str(u["id"]): u for u in units}
+    waves = data.get("waves") or []
+    bad = [k for k, m in got.items() if k not in by_id or m <= 0]
+    if bad or not 1 <= nxt <= len(waves):
+        print(f"recalibrate: unit(s) {', '.join(bad) or '-'} not in the plan or not over 0 min, or wave {nxt} not "
+              f"between 1 and {len(waves)}")
+        return 2
+    measured = dict(data.get("measured") or {}, **got)
+    conf = data.get("confidence") or {}
+    project, root = conf.get("project"), data.get("root")
+    old = data.get("unit_estimates") or {}
+    run = {"project": project, "unit_minutes": [
+        {"id": k, "size": by_id[k]["size"], "min": m, "items": by_id[k].get("items"), "kind": by_id[k]["kind"],
+         "est": (old.get(k) or {}).get("p50")} for k, m in measured.items()]}
+    rows = read_jsonl("runs.jsonl")
+    model, _, _ = project_model(root, project, rows + [run])
+    state = model["state"]
+    spread = model["spread"] if state == "cold" else mode_spread(data.get("mode"), rows, model["spread"], project)[0]
+    later = [by_id[str(i)] for w in waves[nxt - 1:] for i in w["units"] if str(i) not in measured]
+    t = {u["id"]: unit_minutes(u, model, root) for u in later}
+    new = estimates(t, spread, state, model["cut"])
+    print(f"Recalibrated: {state} estimate, {model['measured']} unit(s) of {project} measured "
+          f"({len(measured)} in this run).")
+    for u in later:
+        k = str(u["id"])
+        print(f"  unit {k}: ≈{new[u['id']]['p50']} min (was {(old.get(k) or {}).get('p50', '?')}), "
+              f"budget {new[u['id']]['budget']}" + ("" if new[u["id"]]["cut"] else ", not cut"))
+        old[k] = dict(old.get(k) or {}, **new[u["id"]])
+    data.update({"measured": measured, "unit_estimates": old,
+                 "confidence": dict(conf, state=state, measured=model["measured"])})
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
     return 0

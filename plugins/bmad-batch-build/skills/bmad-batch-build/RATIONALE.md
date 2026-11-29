@@ -19,7 +19,8 @@ showed the problem.
 - **The wave cap counts subagent slots.** On 2026-10-26, runs of 12, 9 and 5
   parallel workers at the same time got launches refused and stalled the
   build queue for hours.
-- **40 min plus 2.2 min per item, plus 30 min per 1000 lines over 2500.**
+- **40 min plus 2.2 min per item, plus 30 min per 1000 lines over 2500**
+  (the fixed model before 0.22.3, replaced by "One model per project" below).
   Fitted on sonar-zero-5: 21 findings took 85 min, 46 took 140, and 64 with a
   6500-line file took 315.
 - **Show the p80 with the estimate.** sonar-zero-5 was estimated at 6 h and
@@ -149,3 +150,102 @@ them from the source prompt alone:
 - **Workers still never see the scenarios.** They read `intake.py unit`,
   which leaves them out, and the holdout file lives in the run folder, which
   no worker prompt names.
+
+## One model per project
+
+Every run on a machine lands in one `runs.jsonl`. The estimator used to blend
+all projects first and this project second, so the project with the most runs
+(sonar-zero-5, many small lint findings) pulled every new project toward its
+numbers. A feature project of 5 ACs per unit, about 60 min of install and
+suite and about 15 min per AC, takes about 135 min a unit; the old model said
+51, cut the unit at its 112-min budget, and after one run, clamped at 8 min
+per item, still said about 80.
+
+Now only a project's own units train its model. Other projects help only when
+they are similar, meaning the same profile stack (package manager, full-suite
+command, test runner) and the same kind of item, and then they move a prior by at
+most as much as 3 units would (`POOL_WEIGHT`), never more than half way. An
+unknown stack is never similar. The stacks live in
+`<run store>/models/<project>.json`, per machine, not in the committed profile:
+they describe the machine's measurements, not the repository.
+
+## Item kinds
+
+A lint finding, a feature AC and a bug fix take very different times. Each
+unit carries a `kind`, and each kind has its own rate. Only `finding` (2.2
+min) was measured, on sonar-zero-5 (21 findings took 85 min, 46 took 140).
+`ac` 10, `bug` 8 and `refactor` 5 are first guesses, chosen on the slow side.
+A project's own units replace them from the first one on. A unit without a
+kind is `ac`, so an old plan's units and an old project's units default the
+same way, and a new project errs toward a longer estimate.
+
+## Fixed cost and fitted base
+
+The minutes before the first item used to be a constant 40, and the per-item
+rate was derived against it, so any error in the base leaked into the rate.
+The base is now measured: the median of the repository's latest 5 worker
+installs (`bg:install`) plus 2 full-suite runs (the baseline and the final
+verify) plus 20 min of spec and plan. It comes from `events.jsonl`, which
+`heavy.sh` and `bg.sh` already write for every install and suite, so measuring
+costs nothing and runs nothing extra at setup. When the profile's fingerprint
+changes (re-detected after `PROFILE stale`), only commands logged after the
+change count.
+
+From 8 measured units with items on, the project's own base and rates are
+fitted: each kind's rate is the median slope between pairs of its units with
+different item counts (Theil-Sen), and the base is the median residual.
+Medians, not least squares: one stuck unit must not move the model. The fit
+uses the latest 60 such units, which also keeps the pairwise slopes cheap.
+
+The old 8 min/item cap is gone: it made a 15 min/item project unlearnable.
+Rates keep a floor of 0.5 min. The big-file term (30 min per 1000 lines over
+2500) stays a constant: recorded units don't keep their file sizes, and too
+few units have a big file to fit a third coefficient.
+
+## Confidence states and the accuracy gate
+
+An estimate drives three decisions: the mode, each unit's budget, and the
+straggler cut. They are earned:
+
+- **cold**, under 3 measured units: the p80 is 2.5x (sonar-zero-5 ran 2.2x its
+  estimate, and lane runs measured up to 4.75x), the mode compares p80s, and
+  budgets are notes only. No data must never stop a unit.
+- **warming**: the project's own spread, budgets 1.25x wider.
+- **calibrated**: more than 10 units, and the recorded estimates beat a naive
+  baseline. Then the mode margin (20 min, 40 busy, set when the p80 factor was
+  1.6) scales with the measured spread.
+
+The baseline for each unit is the median of the project's units measured
+before it, so the comparison is out of sample on both sides. The error is the
+mean |log(actual/estimate)|, which treats 2x over and 2x under alike. With 5
+or more comparable units, a model that does not beat the baseline gets
+`cut: false` in any state: an estimator that is worse than a median must not
+stop work. Both thresholds were the user's choice: warming to calibrated
+needs more than 10 units *and* beating the baseline.
+
+The planner's own complexity estimate is not an input. It is one more LLM
+number, and nothing could calibrate it.
+
+## Drift
+
+When the latest 5 estimates erred 1.5x more, on average, than the ones
+before, the project has changed (a new test suite, a new kind of work). The
+model then trains on its latest 8 units only, and the project cannot be
+calibrated until the drift is gone.
+
+## Within a run
+
+`plan-waves.py --recalibrate` adds each finished unit's minutes to the model
+before the next wave, and re-estimates only the units that have not run.
+The waves and the mode stay as they are: the user approved them. cost-report
+also keeps each unit's minutes per phase (plan, code, review) for later
+per-phase calibration.
+
+## Watching a wave
+
+A wave's `Agent` calls return together, so with workers in the foreground
+the orchestrator cannot look in. With fork mode on they run in the
+background. Workers write heartbeats beside the plan, and a background
+`straggler.py watch` returns at the first new alert, which wakes the
+orchestrator. Silent means no heartbeat for 60 min: a coder round with a long
+suite can be quiet that long, so it is a prompt to look, not a cut.

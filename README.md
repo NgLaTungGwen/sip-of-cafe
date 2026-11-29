@@ -120,6 +120,20 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.3:** per-project adaptive estimation (`estimate.py`). Each project
+  learns its own unit times: a fixed cost measured from its installs and
+  test runs, plus minutes per item of each kind (finding, ac, bug,
+  refactor), fitted by median slopes once 8 units are recorded; the 8-minute
+  cap is gone. Other projects count only when their profile stack and work
+  kind match, and then as at most 3 units' weight. The Mode line names the
+  estimate's state, recorded per run: cold (p80 2.5x, mode chosen on p80s,
+  budgets never cut a unit), warming (budgets 1.25x wider), calibrated (over
+  10 units and beating the project's median; the mode margin follows the
+  spread). Estimates that lose to that median never cut, and drift retrains
+  on the latest units. `plan-waves.py --recalibrate` refreshes later waves
+  from finished units, and `--accuracy` reports each project against its
+  baseline. Workers write heartbeats, and `straggler.py watch` lets the
+  orchestrator see a running parallel wave.
 - **0.22.2:** the unit gate checks quality, not just traces
   (`gate_quality.py`). baseline_revision must be a real commit on the
   branch. Every review finding needs a disposition: a reject gives its
@@ -752,9 +766,15 @@ run as a lane; anything else becomes waves. For example, a chart kit and new
 contract fields that three other units import make two parallel waves,
 {1, 2} then {3, 4, 5}: about 450 minutes, against 670 as a lane.
 
-The approval table shows each estimate. Unit times calibrate from your recorded
-runs once a size has five measurements; until then they're S 50, M 100,
-L 160 minutes.
+The approval table shows each estimate and how far it can be trusted. Each
+project learns its own unit times: a fixed cost measured from its installs and
+test runs, plus minutes per item of each kind (finding, AC, bug, refactor).
+Other projects count only when they use the same stack, and then only a
+little. A new project starts **cold**: wide estimates, and nothing is ever
+stopped for running over one. Budgets start to bite once its estimates are
+measured and beat a plain median. Estimates are refreshed before each wave
+from the units that finished, and you can see a parallel wave's progress
+while it runs.
 
 No parallel wave has more than 4 workers: 3 when one other run is active on
 the machine, and 2 when more are. A larger group of independent units becomes

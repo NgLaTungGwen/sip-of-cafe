@@ -454,7 +454,8 @@ def run(session_path, slug=None):
                 u = re.search(r"Unit: (\d+)", json.dumps(sub[0]) if sub else "")
                 quality["worker_spans"].append({"wt": name, "unit": int(u.group(1)) if u else None,
                                                 "start": span[0],
-                                                "min": round((ts(span[1]) - ts(span[0])).total_seconds() / 60)})
+                                                "min": round((ts(span[1]) - ts(span[0])).total_seconds() / 60),
+                                                "phases": phase_minutes(sub, subs)})
         acc[lab]["agents"] += 1
     # Synthesis usually runs in the background, so its Agent result returns at
     # launch; the run ends at whichever is later, main or synthesis.
@@ -508,6 +509,25 @@ def tool_uses(lines):
             for b in m["content"]:
                 if b.get("type") == "tool_use":
                     yield b
+
+
+# The phase of a unit each of its worker's subagents is: plan, code or review.
+PHASE_OF = {"planner": "plan", "haiku": "code", "implementer": "code", "reviewer": "review"}
+
+
+def phase_minutes(worker, subs):
+    """{phase: minutes} of the subagents a worker launched (subs maps a log
+    to its (meta, lines)), the agents of one phase counted once where they
+    overlap (reviewers run side by side). The worker's own time between them
+    (verify, triage, the gate) is left out."""
+    ids = {b["id"] for b in tool_uses(worker) if b["name"] == "Agent"}
+    spans = collections.defaultdict(list)
+    for meta, sub in subs.values():
+        stamps = [x["timestamp"] for x in sub if x.get("timestamp")]
+        phase = PHASE_OF.get(role(meta, json.dumps(sub[0]) if sub else ""))
+        if meta.get("toolUseId") in ids and stamps and phase:
+            spans[phase].append((ts(stamps[0]), ts(stamps[-1])))
+    return {p: round(union(iv) / 60) for p, iv in sorted(spans.items())}
 
 
 def children(base, lines):
@@ -1003,14 +1023,8 @@ def intake_facts(row, session, slug, root):
     return row
 
 
-def unit_minutes(row, slug, root):
-    """Each unit's size and worker minutes, from the run's plan file, so
-    plan-waves.py can calibrate its model from real runs
-    (items and its own estimate ride along, for the accuracy check). A worker is matched to
-    its unit by the `Unit: <n>` line of its prompt, or else by its worktree
-    name, <slug>-<n>; a lane worker without the line can't be matched. When a
-    unit was dispatched twice, the last worker counts. Returns None without a
-    plan file."""
+def read_plan(root, slug):
+    """The run's plan file as a dict, or None (no file, or not a JSON object)."""
     path = find_run_file(root, slug, "-plan.json")
     if not path:
         return None
@@ -1018,8 +1032,31 @@ def unit_minutes(row, slug, root):
         plan = json.load(open(path, encoding="utf-8"))
     except ValueError:
         return None
+    return plan if isinstance(plan, dict) else None
+
+
+def estimate_state(slug, root):
+    """The confidence state plan-waves.py planned the run in (cold, warming or
+    calibrated), or None for a plan from before the states."""
+    conf = (read_plan(root, slug) or {}).get("confidence")
+    return conf.get("state") if isinstance(conf, dict) else None
+
+
+def unit_minutes(row, slug, root):
+    """Each unit's size and worker minutes, from the run's plan file, so
+    plan-waves.py can calibrate its model from real runs
+    (items, kind, its minutes per phase and its own estimate ride along, for
+    the accuracy check). A worker is matched to
+    its unit by the `Unit: <n>` line of its prompt, or else by its worktree
+    name, <slug>-<n>; a lane worker without the line can't be matched. When a
+    unit was dispatched twice, the last worker counts. Returns None without a
+    plan file."""
+    plan = read_plan(root, slug)
+    if plan is None:
+        return None
     size = {u["id"]: u.get("size") for u in plan.get("units", [])}
     items = {u["id"]: u.get("items") for u in plan.get("units", [])}
+    kinds = {u["id"]: u.get("kind") for u in plan.get("units", [])}
     est = plan.get("unit_estimates") or {}
     by_unit = {}
     for s in sorted(row.get("worker_spans", []), key=lambda s: s["start"]):
@@ -1032,6 +1069,10 @@ def unit_minutes(row, slug, root):
             # What plan-waves.py expected, so --accuracy can compare it.
             if items.get(unit):
                 by_unit[unit]["items"] = items[unit]
+            if kinds.get(unit):
+                by_unit[unit]["kind"] = kinds[unit]
+            if s.get("phases"):
+                by_unit[unit]["phases"] = s["phases"]
             if (est.get(str(unit)) or {}).get("p50"):
                 by_unit[unit]["est"] = est[str(unit)]["p50"]
     return [by_unit[k] for k in sorted(by_unit)] or None
@@ -1084,6 +1125,7 @@ def record(slug, root):
     # Workarounds the agents needed for the skill's own scripts and settings.
     row["skill_issues"] = issues
     row["unit_minutes"] = unit_minutes(row, slug, root)
+    row["estimate_state"] = estimate_state(slug, root)
     intake_facts(row, session, slug, root)
     # The version that actually ran: this script's own skill copy, at the end
     # of the run. version_for() only guesses from dates, for collected runs.
@@ -1234,6 +1276,7 @@ def collect(quiet=False, refresh=False):
                 mode, system_map, issues = run_file_facts(cwd, slug)
                 row, text = build_row(path, slug, project, (old or {}).get("mode") or mode)
                 row["unit_minutes"] = unit_minutes(row, slug, cwd)
+                row["estimate_state"] = estimate_state(slug, cwd)
                 intake_facts(row, path, slug, cwd)
                 row["system_map"] = (old or {}).get("system_map") or system_map
                 row["skill_issues"] = (old or {}).get("skill_issues") or issues
