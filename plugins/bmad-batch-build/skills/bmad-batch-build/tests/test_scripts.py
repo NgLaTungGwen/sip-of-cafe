@@ -18,12 +18,11 @@ import threading
 import unittest
 from unittest import mock
 
-# Fixture repositories must never reach the caller's repository through an
-# inherited GIT_DIR (tests run inside `git rebase --exec` once wrote fixture
-# config into the developer's repo), even when this file runs on its own.
-for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
-    os.environ.pop(_var, None)
+# Before anything else: no fixture may reach the caller's repository or
+# settings (see isolation.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolation  # noqa: E402
+isolation.apply()
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 sys.path.insert(0, SCRIPTS)
@@ -2758,6 +2757,10 @@ class Guard(unittest.TestCase):
         os.makedirs(os.path.join(cls.wt, "_bmad", "custom"))
         open(os.path.join(cls.wt, "_bmad", "custom", "bmad-build-auto.toml"), "w").close()
 
+    # A home outside the temp folders, as on a real machine: the guard allows
+    # rm -r below those, and the tests' isolated HOME is one of them.
+    HOME = os.path.join(os.sep, "home", "dev")
+
     def hook(self, tool, inp, agent="bmad-batch-build:bmad-batch-worker", cwd=None, agent_id="a1"):
         event = {"tool_name": tool, "tool_input": inp, "cwd": cwd or self.root, "agent_type": agent, "agent_id": agent_id}
         if agent is None:
@@ -2765,7 +2768,7 @@ class Guard(unittest.TestCase):
         if agent_id is None:
             event.pop("agent_id")
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py")], input=json.dumps(event),
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, env=dict(os.environ, HOME=Guard.HOME, USERPROFILE=Guard.HOME))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout.strip() else None
 
@@ -5319,10 +5322,10 @@ class VersionSource(unittest.TestCase):
 
 
 class InheritedGitEnv(unittest.TestCase):
-    """Tests run inside `git rebase --exec` must not write into the caller's repo."""
+    """Tests run inside `git rebase --exec` must not write into the caller's
+    repo, nor into the caller's home or global git config."""
 
-    GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+    GIT_VARS = isolation.GIT_VARS
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -5338,7 +5341,7 @@ class InheritedGitEnv(unittest.TestCase):
         return subprocess.run(["git", "config", "--file", os.path.join(repo, ".git", "config"),
                                "--get", "fixture.marker"], capture_output=True, text=True).stdout.strip()
 
-    def test_each_test_module_drops_an_inherited_git_dir(self):
+    def test_each_test_module_isolates_itself_from_the_callers_repo_and_home(self):
         tests = os.path.dirname(os.path.abspath(__file__))
         modules = sorted(f for f in os.listdir(tests) if f.startswith("test_") and f.endswith(".py"))
         self.assertIn("test_layouts.py", modules)
@@ -5346,17 +5349,37 @@ class InheritedGitEnv(unittest.TestCase):
             with self.subTest(module=module):
                 caller = self._repo(module + "-caller")
                 fixture = self._repo(module + "-fixture")
+                home = os.path.join(self.tmp, module + "-home")
+                os.makedirs(home)
+                system = os.path.join(self.tmp, module + "-system")
+                with open(system, "w") as fh:
+                    fh.write("[core]\n\thooksPath = /nonexistent-system-hooks\n")
                 child = ("import importlib.util, subprocess, sys\n"
                          "spec = importlib.util.spec_from_file_location('mod', sys.argv[1])\n"
                          "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
-                         "subprocess.run(['git', '-C', sys.argv[2], 'config', 'fixture.marker', 'written'], check=True)\n")
-                env = dict(os.environ, GIT_DIR=os.path.join(caller, ".git"))
+                         "git = ['git', '-C', sys.argv[2]]\n"
+                         "subprocess.run(git + ['config', 'fixture.marker', 'written'], check=True)\n"
+                         "subprocess.run(git + ['config', '--global', 'fixture.marker', 'written'], check=True)\n"
+                         "print(subprocess.run(git + ['config', 'core.hooksPath'],\n"
+                         "                     capture_output=True, text=True).stdout.strip())\n"
+                         "import os; print(*(os.environ.get(v, '') for v in sys.argv[3:]))\n")
+                env = dict(os.environ, GIT_DIR=os.path.join(caller, ".git"), HOME=home, USERPROFILE=home,
+                           GIT_CONFIG_SYSTEM=system)
+                # The caller's whole home is a scratch one, so a module that
+                # fails to isolate writes there and not into the real one.
+                env.update({var: os.path.join(self.tmp, module + "-" + var) for var in isolation.XDG_VARS})
+                env.pop("GIT_CONFIG_GLOBAL", None)
+                env.pop("GIT_CONFIG_NOSYSTEM", None)
                 r = subprocess.run([sys.executable, "-W", "ignore", "-c", child,
-                                    os.path.join(tests, module), fixture],
+                                    os.path.join(tests, module), fixture, *isolation.XDG_VARS],
                                    capture_output=True, text=True, env=env)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self._config(caller), "", "the fixture write reached the caller's repo")
                 self.assertEqual(self._config(fixture), "written")
+                self.assertEqual(os.listdir(home), [], "a --global write reached the caller's home")
+                hooks, xdg = (r.stdout.split("\n") + ["", ""])[:2]
+                self.assertEqual(hooks, "", "the system git config still applied")
+                self.assertEqual(xdg.strip(), "", "the caller's XDG directories were kept")
 
     def test_self_test_unsets_every_git_variable_before_running_anything(self):
         with open(os.path.join(SCRIPTS, "self-test.sh"), encoding="utf-8") as fh:
@@ -5365,6 +5388,125 @@ class InheritedGitEnv(unittest.TestCase):
         self.assertIsNotNone(unset)
         self.assertEqual(sorted(unset.group(1).split()), sorted(self.GIT_VARS))
         self.assertLess(unset.start(), text.index('for f in "$skill"/scripts/*.sh'))
+
+
+# What a copy of the skill needs for self-test.sh to run.
+SELF_TEST_SCRIPTS = ("self-test.sh", "repo-state.sh")
+
+
+class ScratchRepo:
+    """A scratch repository with one commit, for the self-test checks."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        self.git("init", "-q", "-b", "main", self.repo, cwd=self.tmp)
+        self.git("commit", "-q", "--allow-empty", "-m", "init")
+
+    @staticmethod
+    def write(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, capture_output=True)
+
+
+class SelfTestRun(ScratchRepo, unittest.TestCase):
+    """The real self-test.sh, run on a minimal copy of the skill."""
+
+    def self_test(self, skill, test_body):
+        for f in SELF_TEST_SCRIPTS:
+            self.write(os.path.join(skill, "scripts", f), skill_file("scripts", f))
+        self.write(os.path.join(skill, "scripts", "x.py"), "")  # self-test compiles scripts/*.py
+        self.write(os.path.join(skill, "tests", "test_x.py"),
+                   "import subprocess, sys, unittest\n"
+                   "class T(unittest.TestCase):\n"
+                   "    def test_x(self):\n"
+                   f"        {test_body}\n"
+                   "unittest.main()\n")
+        r = subprocess.run([bash_path(), os.path.join(skill, "scripts", "self-test.sh")],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def test_self_test_runs_the_tests_with_a_throwaway_home(self):
+        seen = os.path.join(self.tmp, "seen.json")
+        keys = ["HOME", "USERPROFILE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", *isolation.XDG_VARS]
+        code, out = self.self_test(os.path.join(self.repo, "skill"),
+                                   f"import json, os; json.dump({{k: os.environ.get(k) for k in {keys!r}}}, "
+                                   f"open({seen!r}, 'w'))")
+        self.assertEqual(code, 0, out)
+        with open(seen) as fh:
+            env = json.load(fh)
+        self.assertNotEqual(env["HOME"], os.environ["HOME"])
+        self.assertEqual(env["USERPROFILE"], env["HOME"])
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.path.join(env["HOME"], ".gitconfig"))
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual([env[v] for v in isolation.XDG_VARS], [None] * len(isolation.XDG_VARS))
+
+    def test_self_test_fails_when_a_test_writes_into_the_repository(self):
+        skill = os.path.join(self.repo, "skill")
+        code, out = self.self_test(skill, f"subprocess.run(['git', '-C', {skill!r}, 'config', 'fixture.marker', 'x'])")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL repo guard", out)
+        self.assertIn("> fixture.marker=x", out)
+
+    def test_self_test_passes_the_guard_when_nothing_changed(self):
+        code, out = self.self_test(os.path.join(self.repo, "skill"), "pass")
+        self.assertEqual(code, 0, out)
+        self.assertIn("repo guard: ok", out)
+
+    def test_self_test_skips_the_guard_outside_git(self):
+        code, out = self.self_test(os.path.join(self.tmp, "plain", "skill"), "pass")
+        self.assertEqual(code, 0, out)
+        self.assertIn("repo guard: skipped", out)
+
+
+class RepoState(ScratchRepo, unittest.TestCase):
+    """repo-state.sh, which self-test.sh compares before and after the tests:
+    test settings once landed in the developer's real .git and nothing
+    noticed."""
+
+    def state(self, where=None):
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "repo-state.sh"), where or self.repo],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_each_kind_of_stray_write_changes_the_state(self):
+        def hook(name):
+            return lambda: self.write(os.path.join(self.repo, ".git", "hooks", name), "#!/bin/sh\n")
+        mutations = {
+            "config": lambda: self.git("config", "fixture.marker", "written"),
+            "hook": hook("pre-commit"),
+            "exclude": lambda: self.write(os.path.join(self.repo, ".git", "info", "exclude"), "fixture\n"),
+            "worktree": lambda: self.git("worktree", "add", "-q", "--detach", os.path.join(self.tmp, "wt")),
+            "branch": lambda: self.git("branch", "fixture"),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name):
+                before = self.state()
+                mutate()
+                self.assertNotEqual(self.state(), before)
+
+    def test_sample_hooks_and_commits_elsewhere_do_not_count(self):
+        self.git("worktree", "add", "-q", "-b", "side", os.path.join(self.tmp, "side"))
+        before = self.state()
+        self.write(os.path.join(self.repo, ".git", "hooks", "pre-push.sample"), "#!/bin/sh\n")
+        self.git("commit", "-q", "--allow-empty", "-m", "meanwhile", cwd=os.path.join(self.tmp, "side"))
+        self.assertEqual(self.state(), before)
+
+    def test_a_linked_worktree_reads_the_main_repository(self):
+        self.git("worktree", "add", "-q", "-b", "side", os.path.join(self.tmp, "side"))
+        self.assertEqual(self.state(os.path.join(self.tmp, "side")), self.state())
+        self.assertIn("repository: " + os.path.realpath(os.path.join(self.repo, ".git")), self.state())
+
+    def test_outside_git_it_prints_nothing(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        self.assertEqual(self.state(plain), "")
 
 
 class Rollback(unittest.TestCase):

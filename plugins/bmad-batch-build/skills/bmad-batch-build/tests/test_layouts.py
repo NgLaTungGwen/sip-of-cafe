@@ -7,16 +7,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
-# Fixture repositories must never reach the caller's repository through an
-# inherited GIT_DIR (tests run inside `git rebase --exec` once wrote fixture
-# config into the developer's repo), even when this file runs on its own.
-for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
-    os.environ.pop(_var, None)
+# Before anything else: no fixture may reach the caller's repository or
+# settings (see isolation.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolation  # noqa: E402
+isolation.apply()
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(SKILL, "scripts")
