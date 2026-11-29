@@ -117,7 +117,7 @@ In place of the one PR link, list every PR: unit, link, target, its `SCORE
 U<id>` and decision, and the merge order of each stack. The review report
 per PR is its `## Review` section: the scored branch review covered every PR's
 code, so don't review each PR again (see "Reviews after the PR opens" in
-`<core>/SKILL.md`). Then:
+`<core>/references/after-the-run.md`). Then:
 
 - **Stacked PRs** must be merged bottom-up. On GitHub, merging the lower PR
   and deleting its branch retargets the next one to the base by itself. On
@@ -131,12 +131,13 @@ code, so don't review each PR again (see "Reviews after the PR opens" in
 ### Section 9: deploys
 
 Check the deploys per merged PR: run `ci-status.py deploy` once for each PR
-id. A deploy fix opens one follow-up PR into `<base>`, as in
-`<core>/SKILL.md`.
+id. A deploy fix opens one follow-up PR into `<base>`, as "Deploys" in
+`<core>/references/after-the-run.md` says.
 
 ### Clean-up
 
 The PR branches are ordinary local and remote branches named
 `<ibranch>-pr<n>`; the integration branch `<ibranch>` is kept locally and not
 pushed unless the user asks. Offer to delete both after the PRs merge, with
-the worktrees as `<core>/SKILL.md` describes.
+the worktrees as "Clean-up" in `<core>/references/after-the-run.md`
+describes.

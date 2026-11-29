@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -4147,6 +4148,128 @@ class CacheWarning(unittest.TestCase):
         self.assertIsNone(cost.cache_warning({"workers": 0, "mtok_w1h_subagents": 0}))
         record = open(os.path.join(SCRIPTS, "cost-report.py"), encoding="utf-8").read().split("def record(")[1]
         self.assertIn("warning = cache_warning(row)", record.split("\ndef ")[0])
+
+
+class Preflight(unittest.TestCase):
+    """The preflight was a node one-liner in SKILL.md, hard-wired to
+    127.0.0.1:55432, with the rule for when to run it in prose."""
+
+    def run_it(self, env_text=None, profile=None, docker_ok=True, stubs=None):
+        root = tempfile.mkdtemp().replace("\\", "/")
+        if env_text is not None:
+            with open(os.path.join(root, ".env"), "w") as fh:
+                fh.write(env_text)
+        if profile is not None:
+            os.makedirs(os.path.join(root, ".claude"))
+            with open(os.path.join(root, ".claude", "bmad-batch-project.json"), "w") as fh:
+                json.dump(profile, fh)
+        stub = tempfile.mkdtemp()
+        with open(os.path.join(stub, "docker"), "w", newline="\n") as fh:
+            fh.write(f"#!/bin/sh\nexit {0 if docker_ok else 1}\n")
+        os.chmod(os.path.join(stub, "docker"), 0o755)
+        for name, text in (stubs or {}).items():
+            with open(os.path.join(stub, name), "w", newline="\n") as fh:
+                fh.write(text)
+            os.chmod(os.path.join(stub, name), 0o755)
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "preflight.sh"), root], capture_output=True,
+                           text=True, env=dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"]))
+        return r.returncode, r.stdout.splitlines()
+
+    def listening(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        self.addCleanup(sock.close)
+        return sock.getsockname()[1]
+
+    def free_port(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return port
+
+    PROFILE = {"base": "main", "database": {"env": "DATABASE_URL", "per_worktree": True}}
+
+    def test_a_profiled_database_is_checked_where_its_url_points(self):
+        port = self.listening()
+        rc, out = self.run_it(f"DATABASE_URL=postgres://u:p/w@127.0.0.1:{port}/app?ssl=false\n", self.PROFILE)
+        self.assertEqual(out[:3], ["docker ok", f"postgres ok 127.0.0.1:{port}", "vitest none"])
+        self.assertEqual(rc, 0)
+
+    def test_a_server_or_docker_that_is_down_fails(self):
+        port = self.free_port()
+        rc, out = self.run_it(f"DATABASE_URL=postgresql://u@127.0.0.1:{port}/app\n", self.PROFILE, docker_ok=False)
+        self.assertEqual(out[:2], ["docker DOWN", f"postgres DOWN 127.0.0.1:{port}"])
+        self.assertEqual(rc, 1)
+
+    def test_no_per_worktree_database_skips_both_and_says_why(self):
+        rc, out = self.run_it(None)
+        self.assertEqual(out[:2], ["docker skip", "postgres skip (no per-worktree test database)"])
+        self.assertEqual(rc, 0)
+        off = dict(self.PROFILE, database={"env": "DATABASE_URL", "per_worktree": False})
+        rc, out = self.run_it("DATABASE_URL=postgres://u@db:5432/app\n", off, docker_ok=False)
+        self.assertEqual(out[0], "docker skip")
+        self.assertIn("the test suite may need the database running", out[1])
+        self.assertEqual(rc, 0)
+
+    def test_url_shapes(self):
+        port = self.listening()
+        # An @ in the query string is not the user part.
+        rc, out = self.run_it(f"DATABASE_URL=postgres://u@127.0.0.1:{port}/app?application_name=a@b\n", self.PROFILE)
+        self.assertEqual(out[1], f"postgres ok 127.0.0.1:{port}")
+        rc, out = self.run_it("DATABASE_URL=postgres://u@[::1]:1/app\n", self.PROFILE)
+        self.assertEqual(out[1], "postgres DOWN ::1:1")
+        rc, out = self.run_it("DATABASE_URL=postgres:///app\n", self.PROFILE)
+        self.assertIn("postgres skip (DATABASE_URL names no host", out[1])
+
+    def test_hive_checks_its_fixed_port(self):
+        # No profile and a postgres DATABASE_URL: hive-factory's container port.
+        rc, out = self.run_it("DATABASE_URL=postgres://u@db.example:5432/app\n")
+        self.assertEqual(out[0], "docker ok")
+        self.assertRegex(out[1], r"^postgres (ok|DOWN) 127\.0\.0\.1:55432$")
+
+    @unittest.skipIf(os.name == "nt", "a stub python3 ahead of the real one")
+    def test_a_python3_that_cannot_run_still_reads_the_profile(self):
+        # A python3 stub (the Windows Store's) ahead of a working python made
+        # profile_get fail, so the profiled project was checked as hive.
+        port = self.listening()
+        real = shutil.which("python3") or sys.executable
+        broken, works = "#!/bin/sh\nexit 9\n", f'#!/bin/sh\nexec "{real}" "$@"\n'
+        for stubs in ({"python3": broken, "python": works}, {"python": broken, "python3": works}):
+            rc, out = self.run_it(f"DATABASE_URL=postgres://u@127.0.0.1:{port}/app\n", self.PROFILE, stubs=stubs)
+            self.assertEqual(out[1], f"postgres ok 127.0.0.1:{port}", stubs)
+
+    def test_skill_md_runs_the_script(self):
+        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+        self.assertIn('bash "<skill>/scripts/preflight.sh" "<root>"', skill)
+        self.assertNotIn("require('net').connect(55432", skill)
+
+
+class AfterTheRun(unittest.TestCase):
+    """SKILL.md was loaded whole, 1258 lines, though its reviews-after-the-PR,
+    deploys, enhance and clean-up parts are read only after the summary or
+    days later. They live in references/after-the-run.md, and SKILL.md says
+    when to read each one."""
+
+    def test_every_pointer_names_a_section_that_exists(self):
+        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+        split = open(os.path.join(os.path.dirname(SKILL_DIR), "bmad-batch-build-split", "SKILL.md"),
+                     encoding="utf-8").read()
+        ref = open(os.path.join(SKILL_DIR, "references", "after-the-run.md"), encoding="utf-8").read()
+        headings = set(re.findall(r"^## (.+)$", ref, re.M))
+        self.assertEqual(headings, {"Reviews after the PR opens", "Deploys", "Enhance the skill", "Clean-up"})
+        for text in (skill, split):
+            named = re.findall(r'"([^"]+)"\s+in\s+`<(?:skill|core)>/references/after-the-run\.md`', text)
+            named += re.findall(r'"([^"]+)"\s+in\s+that file', text)
+            self.assertTrue(named)
+            for name in named:
+                self.assertIn(name, headings, name)
+        # Moved, not copied.
+        for moved in ("review-pack.py pack \"<iwt>\"", "ci-status.py\" deploy", "ship-enhancement.sh", "remove-worktree.sh\" \"<root>\" \"<name>\""):
+            self.assertIn(moved, ref, moved)
+            self.assertNotIn(moved, skill, moved)
+        self.assertNotIn("Folded into section 1", skill)
 
 
 class VersionSource(unittest.TestCase):
