@@ -1043,6 +1043,18 @@ def run_file_facts(root, slug):
     return mode, (m.group(1) if m else None), issues
 
 
+def cache_warning(row):
+    """A loud line when the run's workers wrote no 1-hour cache. The agent
+    files ask for it with experimental.cacheTtl; if Claude Code renames or
+    drops that key, nothing fails and every wait over 5 minutes re-writes
+    each agent's context, so the run quietly costs more."""
+    if row.get("workers") and not row.get("mtok_w1h_subagents"):
+        return ("WARNING: the run's agents wrote no 1-hour cache, so their cacheTtl did not take effect "
+                "(expected in fallback mode, whose general-purpose agents have none; otherwise check "
+                "experimental.cacheTtl in the agent files against Claude Code's docs)")
+    return None
+
+
 def record(slug, root):
     session = find_session(slug)
     if not session:
@@ -1075,6 +1087,9 @@ def record(slug, root):
           f"first-review high+medium {row['first_review_high_medium']}, fix(merge) {row['fix_merge_commits']}, "
           f"1h-TTL writes {row['mtok_w1h_subagents']} Mtok, turn budget hit: {', '.join(row['turn_budget_hit']) or 'none'}, "
           f"skill issues: {len(issues)}")
+    warning = cache_warning(row)
+    if warning:
+        print(warning)
     if row["intake"]:
         print(f"intake: {row['intake_min'] if row['intake_min'] is not None else '-'}m to approval; "
               f"questions {row['questions_at_gate']} at the gate, {row['questions_after_gate']} after; "

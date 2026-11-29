@@ -859,12 +859,29 @@ class PrepareWorktree(unittest.TestCase):
         self.assertIn("Don't plan again and don't rebuild: keep\n  every commit and the spec.", worker)
         synth = read(SKILL_DIR, "references", "synthesis.md")
         self.assertIn("A failing test is fixed until it\npasses", synth)
-        self.assertIn("A failing test is fixed until it passes. Anything else gets at most two", synth)
+        self.assertIn("A failing test is fixed until it passes, unless two rounds in a row leave", synth)
         for agents in (os.path.join(SKILL_DIR, "agents"), os.path.join(SKILL_DIR, "..", "..", "agents")):
             self.assertIn("run it again until it passes", read(agents, "haiku-implementer.md"))
             self.assertIn("Never weaken, skip or delete the test", read(agents, "haiku-implementer.md"))
             self.assertIn("A failing test is the exception", read(agents, "bmad-batch-worker.md"))
         self.assertEqual(load("plan_review_gates", "plan-review.py").GATES[0], "Fix it, then leave it out")
+
+    def test_a_failing_test_stops_when_two_rounds_make_no_progress(self):
+        # "No round limit" let a test failing for the environment or a flake
+        # burn the whole unit budget (2x its estimate). Every loop that fixes a
+        # failing test stops after two rounds with the same failure.
+        phrase = "the same tests failing with the same error"
+        wt, toml = self.pinned(with_api=False)
+        self.assertIn(f"When two fix rounds in a row leave {phrase}, stop", toml)
+        read = lambda *p: open(os.path.join(*p), encoding="utf-8").read()
+        flat = lambda text: re.sub(r"\s+", " ", text)
+        for path in [(SKILL_DIR, "SKILL.md"), (SKILL_DIR, "references", "worker.md"),
+                     (SKILL_DIR, "references", "synthesis.md")]:
+            self.assertIn(phrase, flat(read(*path)), path[-1])
+        self.assertEqual(flat(read(SKILL_DIR, "references", "synthesis.md")).count(phrase), 2)
+        for agents in (os.path.join(SKILL_DIR, "agents"), os.path.join(SKILL_DIR, "..", "..", "agents")):
+            for name in ("haiku-implementer.md", "bmad-batch-worker.md"):
+                self.assertIn(phrase, flat(read(agents, name)), name)
 
     def test_build_is_not_banned_when_the_project_requires_it(self):
         # An unconditional "Never run npm run build" made workers skip a build
@@ -2750,6 +2767,12 @@ def lane_run(ratio, est=100, wait=0, workers=1, mode="lane"):
 class Scheduling(unittest.TestCase):
     """The RAM cap, the lane's synthesis term and the p80 from recorded runs."""
 
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", None)
+
     def test_the_cap_also_fits_the_ram(self):
         self.assertEqual(waves.cap_for(0, 99999, 3000), 4)          # RAM allows more than the CPU cap
         self.assertEqual(waves.cap_for(0, 9000, 3000), 2)           # (9000 - 2048) / 3000
@@ -2760,6 +2783,21 @@ class Scheduling(unittest.TestCase):
         self.assertEqual(cap, 2)
         self.assertIn("capped by RAM", why)
         self.assertIn("9000 MB", why)
+
+    def test_the_cap_fits_the_subagent_limit(self):
+        # A worker holds 5 slots at once (itself and four reviewers): the
+        # default 20 allows 4 workers, and a lower limit allows fewer.
+        self.assertEqual(waves.MAX_PARALLEL, 4)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "10", "BMAD_MEM_AVAILABLE_MB": "99999"}):
+            self.assertEqual(waves.cap_for(0), 2)
+            self.assertEqual(waves.cap_for(0, 99999, 3000), 2)
+            self.assertEqual(waves.cap_for(1), 2)
+            cap, why = waves.parallel_cap(0)
+            self.assertEqual(cap, 2)
+            self.assertIn("2 worker(s) within the subagent limit", why)
+        for value in ("3", "x", "100"):  # never 0; unreadable is the default; more never lifts the CPU cap
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": value}):
+                self.assertEqual(waves.cap_for(0), {"3": 1, "x": 4, "100": 4}[value], value)
 
     def test_the_unit_peak_is_a_default_until_suites_were_measured(self):
         d = tempfile.mkdtemp()
@@ -4095,6 +4133,20 @@ class CheckMap(unittest.TestCase):
         self.assertIn("MAP stale: 2 of 3 paths", out)
         self.assertEqual(re.findall(r"^  (\S+)$", out, re.M), ["api/src/invoices", "libs/*"])
         self.assertEqual(self.check(root, "--strict")[0], 1)
+
+
+class CacheWarning(unittest.TestCase):
+    """cost-report.py printed "1h-TTL writes 0 Mtok" in the middle of a long
+    line: a renamed or dropped experimental.cacheTtl would go unnoticed."""
+
+    def test_no_1h_writes_with_workers_is_a_warning(self):
+        cost = load("cost_report_cache", "cost-report.py")
+        self.assertIn("WARNING: the run's agents wrote no 1-hour cache",
+                      cost.cache_warning({"workers": 3, "mtok_w1h_subagents": 0}))
+        self.assertIsNone(cost.cache_warning({"workers": 3, "mtok_w1h_subagents": 1.2}))
+        self.assertIsNone(cost.cache_warning({"workers": 0, "mtok_w1h_subagents": 0}))
+        record = open(os.path.join(SCRIPTS, "cost-report.py"), encoding="utf-8").read().split("def record(")[1]
+        self.assertIn("warning = cache_warning(row)", record.split("\ndef ")[0])
 
 
 class VersionSource(unittest.TestCase):

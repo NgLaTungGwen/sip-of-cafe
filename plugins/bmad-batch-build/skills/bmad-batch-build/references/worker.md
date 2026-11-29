@@ -351,8 +351,9 @@ At most 2 fix attempts per unit (SKILL.md, "Two retries, then stop").
 Fix steps, by reason:
 
 - a failing test: fix the code until the test passes (see the pinned facts:
-  a failing test has no round limit, only the unit's budget). Never weaken,
-  skip or delete the test to make it pass;
+  a failing test has no round limit while the rounds make progress, but two
+  rounds in a row with the same tests failing with the same error stop it).
+  Never weaken, skip or delete the test to make it pass;
 - no review pass: run `step-04-review.md` (beside workflow.md) and its fixes;
 - no reproduction line: run the reproduction test as the spec's
   `## Reproduction` says and record `RED:`/`GREEN:`;

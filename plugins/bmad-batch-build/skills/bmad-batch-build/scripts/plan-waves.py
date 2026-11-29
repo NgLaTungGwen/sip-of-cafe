@@ -60,9 +60,11 @@ the CPU count the heavy part of each unit (its share of the time, 35% unless
 recorded suite times in events.jsonl say otherwise) stretches by that ratio.
 
 No parallel wave has more than --max-parallel workers (default 4; 3 when one
-other run is active on the machine, 2 when two or more are). Each worker
-brings a coder and up to four reviewers, and Claude Code allows 20 subagents at
-once per session, so 5 workers already got launches refused; and on 2026-10-26
+other run is active on the machine, 2 when two or more are). A worker and its
+up to four reviewers hold 5 subagent slots at once (its planner and its coder
+run alone), and Claude Code allows 20 at once per session
+(a lower CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS lowers the cap), so
+5 workers already got launches refused; and on 2026-10-26
 runs of 12, 9 and 5 parallel workers at the same time stalled the machine-wide
 build queue for hours. Other active runs are sessions that ran the skill and
 wrote their log in the last 15 minutes. The cap also fits the RAM: at most
@@ -146,7 +148,9 @@ DEFAULT = {"S": 50, "M": 100, "L": 160}
 WARM = 10        # saved per lane unit after the first
 MERGE = 50       # a parallel wave's merge and verify
 RUN = 30         # preparation and the final verify, once per run
-MAX_PARALLEL = 4     # workers in one parallel wave (Claude Code's 20-subagent limit)
+SUBAGENT_LIMIT = 20  # Claude Code's concurrent subagents per session, by default
+PER_WORKER = 5       # slots a worker holds at once: itself and up to four reviewers
+MAX_PARALLEL = SUBAGENT_LIMIT // PER_WORKER  # workers in one parallel wave: 4
 RESERVE_MB = 2048    # RAM the machine keeps for itself when capping workers by memory
 UNIT_PEAK_MB = 3000  # RAM one worker's unit peaks at (its suite, dev server, DB), unless measured
 SYNTH = 60           # minutes synthesis takes to merge and verify a lane, unless recorded (median 56, 36 runs)
@@ -451,10 +455,21 @@ def invokes(line):
         and str((b.get("input") or {}).get("skill", "")).startswith("bmad-batch-build") for b in c)
 
 
+def subagent_cap():
+    """Workers whose subagents fit in Claude Code's concurrent limit, which
+    CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS sets (20 without it), at least 1."""
+    try:
+        limit = int(os.environ.get("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") or SUBAGENT_LIMIT)
+    except ValueError:
+        limit = SUBAGENT_LIMIT
+    return max(1, limit // PER_WORKER)
+
+
 def cap_for(other_runs, avail_mb=None, peak_mb=UNIT_PEAK_MB):
-    """Workers per wave: the CPU-side cap (fewer with other active runs), and
-    with avail_mb also no more than (avail_mb - RESERVE_MB) / peak_mb, at least 1."""
-    cpu = MAX_PARALLEL if other_runs == 0 else (3 if other_runs == 1 else 2)
+    """Workers per wave: the CPU-side cap (fewer with other active runs) within
+    the subagent limit, and with avail_mb also no more than
+    (avail_mb - RESERVE_MB) / peak_mb, at least 1."""
+    cpu = min(MAX_PARALLEL if other_runs == 0 else (3 if other_runs == 1 else 2), subagent_cap())
     if avail_mb is None:
         return cpu
     return max(1, min(cpu, (avail_mb - RESERVE_MB) // max(peak_mb, 1)))
@@ -513,6 +528,8 @@ def parallel_cap(others):
     cpu = cap_for(others)
     avail = mem_available_mb()
     reason = f"{others} other active run(s)"
+    if subagent_cap() < MAX_PARALLEL:
+        reason += f", {subagent_cap()} worker(s) within the subagent limit"
     if avail is None:
         return cpu, reason + "; RAM not measured"
     peak, source = unit_peak_mb()

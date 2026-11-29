@@ -54,8 +54,12 @@ CI run. After the second retry it is a failure: report it (a unit `NOT
 READY` with its reasons, synthesis `stuck`), never a third try. Splitting a
 long list of findings into rounds of about 15 is not a retry.
 A failing test is the exception: fix the code until it passes, with no
-round limit (only the unit's budget, or synthesis's turns, stop it), and
-never weaken, skip or delete the test to make it pass.
+round limit while the rounds make progress (otherwise only the unit's
+budget, or synthesis's turns, stop it), and never weaken, skip or delete the
+test to make it pass. No progress stops it: when two fix rounds in a row
+leave the same tests failing with the same error, stop and report it with a
+diagnosis (the code, the environment, a flaky test, or a test the spec
+contradicts) like any other failure.
 
 Paths in this skill:
 
@@ -515,10 +519,11 @@ waves, and picks the mode:
 No parallel wave has more than 4 workers, 3 when one other run is active on
 the machine and 2 when more are, and fewer when the free RAM can't hold that
 many units; a larger group of independent units becomes several waves in a
-row. Each worker brings a coder and up to four reviewers, and Claude Code
-allows 20 subagents at once per session; on 2026-10-26 runs of 12, 9 and 5
-parallel workers at the same time got launches refused and stalled the build
-queue for hours. The script prints the cap it used.
+row. A worker and its up to four reviewers hold 5 of Claude Code's subagent
+slots at once (20 per session, or `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, and
+a lower limit lowers the cap); on 2026-10-26 runs of 12, 9 and 5 parallel workers at the
+same time got launches refused and stalled the build queue for hours. The
+script prints the cap it used.
 
 A unit with `items` takes 40 min plus 2.2 min per item, plus 30 min per 1000
 lines of every file over 2500 lines it owns (sonar-zero-5: 21 findings took 85
@@ -1124,7 +1129,8 @@ Then end with a short summary:
   separate small change after this PR.
 - anything the user should look at first
 - the `recorded` line from the call above: cost, time, and whether the 1-hour
-  cache took effect and any agent ran out of turns
+  cache took effect and any agent ran out of turns. Pass a `WARNING:` line
+  under it on word for word.
 - **What happened:** the `journal:` line from the call above, then the
   journal's problems, failures first: one line each with who, what and how
   often, at most about ten, and the journal's path for the rest. Include
