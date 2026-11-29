@@ -20,6 +20,8 @@ BASE_ITEMS = 40      # minutes before the first item (worktree, install, spec, p
 KIND_RATE = {"finding": 2.2, "ac": 10.0, "bug": 8.0, "refactor": 5.0}
 DEFAULT_KIND = "ac"  # a unit or recorded unit with no kind: a feature or change, delivering ACs
 RATE_FLOOR = 0.5     # the fewest minutes per item, however fast the recorded units were
+FIT_MIN = 8          # a project's measured units with items before its own base and rates are fitted
+FIT_WINDOW = 60      # the latest such units a fit uses: recent, and the pairwise slopes stay cheap
 BIG_FILE = 2500      # lines
 BIG_FILE_MIN = 30    # minutes per 1000 lines over BIG_FILE (6500 lines -> 315 min at 64 items)
 SPREAD = 1.6         # p80 / p50 until there are measured units
@@ -182,13 +184,41 @@ def kind_of(u):
     return k if k in KIND_RATE else DEFAULT_KIND
 
 
+def fit(samples):
+    """(base, {kind: rate}) fitted to units with items, robustly: a kind's rate
+    is the median slope over pairs of its units with different item counts
+    (Theil-Sen), at least RATE_FLOOR; the base is the median of minutes less
+    rate x items over the units of those kinds, at least 0. (None, {}) when no
+    kind has two different item counts."""
+    by_kind = {}
+    for s in samples:
+        if s["items"]:
+            by_kind.setdefault(s["kind"], []).append(s)
+    rate = {}
+    for kind, group in by_kind.items():
+        slopes = [(b["min"] - a["min"]) / (b["items"] - a["items"])
+                  for i, a in enumerate(group) for b in group[i + 1:] if b["items"] != a["items"]]
+        if slopes:
+            rate[kind] = max(statistics.median(slopes), RATE_FLOOR)
+    if not rate:
+        return None, {}
+    base = statistics.median(s["min"] - rate[k] * s["items"] for k in rate for s in by_kind[k])
+    return max(base, 0), rate
+
+
 def calibration(project=None, rows=None, fixed=None):
     """The model of unit minutes: size minutes, the minutes before the first
     item (the measured fixed cost when there is one), minutes per item of
     each kind, p80/p50 and the project's confidence state."""
     samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
     mine = [s for s in samples if project and s["project"] == project]
-    base = fixed or BASE_ITEMS
+    base, base_source = (fixed, "measured fixed cost") if fixed else (BASE_ITEMS, "default")
+    fitted = {}
+    with_items = [s for s in mine if s["items"]][-FIT_WINDOW:]
+    if len(with_items) >= FIT_MIN:
+        fit_base, fitted = fit(with_items)
+        if fitted:
+            base, base_source = round(fit_base), f"fitted to {len(with_items)} units of {project}"
     size, source = {}, {}
     for name, default in DEFAULT.items():
         g = [s["min"] for s in samples if s["size"] == name]
@@ -200,6 +230,9 @@ def calibration(project=None, rows=None, fixed=None):
         return [(s["min"] - base) / s["items"] for s in group if s["items"] and s["kind"] == kind]
     rate, rate_source = {}, {}
     for kind, prior in KIND_RATE.items():
+        if kind in fitted:
+            rate[kind], rate_source[kind] = fitted[kind], base_source
+            continue
         g, p = rates(samples, kind), rates(mine, kind)
         rate[kind] = max(blend(blend(prior, g), p), RATE_FLOOR)
         rate_source[kind] = f"measured n={len(g)}" if g else "default"
@@ -214,7 +247,8 @@ def calibration(project=None, rows=None, fixed=None):
     if state != "cold" and len(ratios) >= 5:
         q = min(max(quantile(ratios, 0.8), 1.2), SPREAD_CAP)
         spread = (len(ratios) * q + K * SPREAD) / (len(ratios) + K)
-    return {"size": size, "source": source, "base": base, "rate": rate, "rate_source": rate_source,
+    return {"size": size, "source": source, "base": base, "base_source": base_source, "rate": rate,
+            "rate_source": rate_source,
             "spread": round(spread, 2),
             "units": len(samples), "state": state, "measured": len(mine)}
 

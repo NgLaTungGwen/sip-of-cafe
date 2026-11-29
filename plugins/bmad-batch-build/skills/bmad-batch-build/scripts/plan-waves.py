@@ -77,7 +77,8 @@ and at least 1; the plan's "parallel cap" line says which limit applied.
 Unit minutes. With "items", a unit takes its project's fixed cost (40 min
 until estimate.py measures it from the repository's installs and test runs in
 events.jsonl) plus its kind's minutes per item (finding 2.2, ac 10, bug 8,
-refactor 5 until measured), plus 30 min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
+refactor 5 until measured; from 8 measured units with items on, the project's
+own base and rates, fitted by median slopes), plus 30 min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
 units of 21 to 46 findings took 85 to 140 min; one with 64 findings and a
 6500-line file took 315). Without items, its size: S 50, M 100, L 160. Every
 number is blended with recorded runs (~/.claude/bmad-batch-runs/runs.jsonl,
@@ -783,7 +784,7 @@ def main(args):
     for i, w in enumerate(result["waves"], 1):
         print(f"wave {i}: units {', '.join(map(str, w['units']))} — {w['run']}, ≈{w['minutes']} min")
     print("unit minutes: " + ", ".join(f"{s} {model['size'][s]} ({model['source'][s]})" for s in DEFAULT)
-          + f"; before the first item {model['base']} ({fixed_src}); per item "
+          + f"; before the first item {model['base']} ({model['base_source']}; {fixed_src}); per item "
           + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})"
                       for k in sorted({u["kind"] for u in units}))
           + f"; p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")

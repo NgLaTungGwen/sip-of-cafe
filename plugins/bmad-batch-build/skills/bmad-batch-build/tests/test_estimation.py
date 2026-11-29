@@ -256,6 +256,40 @@ class ItemKinds(unittest.TestCase):
                                {"id": 2, "size": "M", "min": 40}])
 
 
+def item_units(project, kind, base, rate, items):
+    return {"project": project, "unit_minutes": [{"id": i, "size": "M", "min": base + rate * n, "items": n,
+                                                  "kind": kind} for i, n in enumerate(items, 1)]}
+
+
+class LearnTheBase(unittest.TestCase):
+    def test_a_rate_of_fifteen_minutes_is_learned_as_fifteen(self):
+        """AC-4: the learned rate is not capped below the recorded per-item cost."""
+        rows = [item_units("p", "finding", 40, 15, range(5, 15))]
+        model = est.calibration("p", rows)
+        self.assertEqual(model["rate"]["finding"], 15)
+        self.assertIn("fitted to 10 units of p", model["rate_source"]["finding"])
+
+    def test_the_base_is_fitted_once_there_are_enough_units(self):
+        rows = [item_units("p", "ac", 90, 6, range(1, est.FIT_MIN + 1))]
+        model = est.calibration("p", rows, fixed=60)
+        self.assertEqual((model["base"], model["rate"]["ac"]), (90, 6))   # not the measured 60
+        self.assertEqual(model["rate_source"]["bug"], "default")          # a kind it never saw keeps its prior
+        few = [item_units("p", "ac", 90, 6, range(1, est.FIT_MIN))]
+        self.assertEqual(est.calibration("p", few, fixed=60)["base"], 60)
+
+    def test_one_outlier_does_not_move_the_fit(self):
+        rows = [item_units("p", "ac", 50, 10, range(1, 11))]
+        rows[0]["unit_minutes"][4]["min"] = 900
+        model = est.calibration("p", rows)
+        self.assertEqual((model["base"], model["rate"]["ac"]), (50, 10))
+
+    def test_no_fit_without_two_item_counts_and_no_negative_numbers(self):
+        self.assertEqual(est.fit([{"items": 5, "min": 100, "kind": "ac"}] * 9), (None, {}))
+        base, rate = est.fit([{"items": n, "min": 300 - 40 * n, "kind": "ac"} for n in range(1, 10)])
+        self.assertEqual(rate, {"ac": est.RATE_FLOOR})
+        self.assertGreaterEqual(base, 0)
+
+
 class OldRows(unittest.TestCase):
     def test_rows_that_are_not_well_formed_are_skipped(self):
         rows = ["garbage", {"unit_minutes": "x"}, {"project": "p", "unit_minutes": [
