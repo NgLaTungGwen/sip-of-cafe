@@ -1,7 +1,8 @@
 """PreToolUse hook: block destructive actions by the agents of a batch build.
 
-The plugin registers it in hooks/hooks.json, so it sees every Bash,
-PowerShell, Write, Edit and NotebookEdit call in every session. It acts only on:
+The plugin registers it in hooks/hooks.json, through guard.sh (which finds a
+Python and fails closed without one), so it sees every Bash, PowerShell,
+Write, Edit and NotebookEdit call in every session. It acts only on:
 
 - the run's own agents (agent_type bmad-batch-worker, bmad-batch-planner,
   bmad-batch-synthesis, haiku-implementer, bmad-batch-enhancer, with or without the plugin prefix);
@@ -14,7 +15,8 @@ exception: in every session, an Agent call whose prompt names a prepared batch
 worktree must use a run agent type or pass a model (see check_agent). A blocked call
 gets a "deny" with the reason, which the agent reads and works around. The
 rules are a safety net under the agents' instructions, not a sandbox: a
-command inside a script the agent runs is not inspected.
+command inside a script the agent runs is not inspected. When the guard
+itself fails on a call by one of the run's agents, it denies the call.
 
 Blocked:
 - git that changes the main checkout (the repository the worktrees belong
@@ -336,11 +338,38 @@ def check_bash(cmd, cwd, root, kind):
     return None
 
 
+RUN_AGENT_IN_RAW = re.compile(rb'"agent_type"\s*:\s*"(?:[\w.-]+:)?(?:' +
+                              "|".join(sorted(AGENTS)).encode() + rb')"')
+
+
 def main():
+    # Bytes, decoded as UTF-8: Windows Python reads a pipe as cp1252, which
+    # can't decode some UTF-8 (a run agent's force push with a "Ő" in it went
+    # through unchecked) and turns the rest into mojibake paths.
+    raw = sys.stdin.buffer.read()
     try:
-        event = json.load(sys.stdin)
+        event = json.loads(raw.decode("utf-8"))
     except ValueError:
+        if RUN_AGENT_IN_RAW.search(raw):
+            return deny("the guard could not read this call's input, so it cannot check it")
         return 0
+    if not isinstance(event, dict):
+        return 0
+    try:
+        return check(event)
+    except Exception as e:  # a guard bug
+        # Fails closed for the run's own agents, whose calls the guard exists
+        # to check, and open for everyone else, whose calls it leaves alone.
+        try:
+            scoped = in_scope(event)
+        except Exception:
+            scoped = str(event.get("agent_type") or "").split(":")[-1] in AGENTS
+        if scoped:
+            return deny(f"the guard failed on this call ({type(e).__name__}: {e}), so it cannot check it")
+        return 0
+
+
+def check(event):
     if event.get("tool_name") in ("Agent", "Task"):
         # Checked in every session, the user's own included: that is where
         # Build directly dispatches from.
@@ -370,7 +399,8 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Exception:  # a guard bug must never break a tool call
-        sys.exit(0)
+    # main() turns a guard bug into a deny for the run's agents. guard.sh
+    # takes any other exit code for a Python that can't run the guard.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.exit(main())

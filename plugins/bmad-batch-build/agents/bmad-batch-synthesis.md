@@ -3,6 +3,7 @@ name: bmad-batch-synthesis
 description: Merges the ready units of a bmad-batch-build run into one integration branch, gets it green and opens the PR. Dispatched only by the bmad-batch-build orchestrator.
 model: sonnet
 maxTurns: 400
+disallowedTools: mcp__*
 experimental:
   cacheTtl: 1h
 ---

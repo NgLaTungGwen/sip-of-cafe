@@ -120,6 +120,22 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.21.7:** the guard fails closed, and the run's agents get no
+  connectors.
+  - The hook ran `python` directly, so on a machine with only `python3` it
+    failed with "command not found", which Claude Code doesn't treat as a
+    block: every guard rule was off. It now runs `guard.sh`, which tries
+    `python3`, `python` and `py`. When none works, or the guard fails on a
+    call or can't read its input, a call by one of the run's agents is
+    denied. Other sessions are still left alone. The guard reads its input
+    as UTF-8; Windows Python read it as cp1252, so some non-ASCII commands
+    went through unchecked.
+  - `setup.sh` checks that the guard denies a test force push before a run
+    starts (`GUARD ok`), and stops the run when it doesn't (`GUARD
+    BLOCKED`). A copied install says `GUARD off`.
+  - The planner gets only Read, Grep, Glob, Bash, Write, Edit and Agent. The
+    worker, synthesis and the enhancer get no MCP tools (`disallowedTools:
+    mcp__*`), because they read untrusted transcripts, tickets and code.
 - **0.21.6:** one version. `VERSION` had stayed at 0.17.3 since 0.18.0
   while `plugin.json` moved on, so every recorded run said 0.17.3, the guard
   took every cached plugin copy for the running one, and the enhancer's ship
@@ -385,7 +401,8 @@ from running the code, not on an agent saying it is done:
   its merge commit. A failed deploy shows you its error lines and offers a
   follow-up fix PR. Re-running the deploy stays with you.
 - **A guard blocks destructive actions.** The plugin's hook
-  (`hooks/hooks.json` running `guard.py`) denies these to the run's agents:
+  (`hooks/hooks.json` running `guard.sh` and `guard.py`) denies these to the
+  run's agents, and denies all of their calls when it can't run:
   - changing the main checkout;
   - force pushes, and pushes to a protected branch;
   - merging or completing a PR;
@@ -790,8 +807,7 @@ Any other command goes through your normal permission rules.
 ### Requirements
 
 - Git, bash (Git Bash on Windows), Python 3 and `uv`. The guard hook runs
-  `python` directly, so `python` must be on PATH. On a system that only has
-  `python3`, link it as `python`.
+  through bash and uses `python3`, `python` or `py`, whichever works.
 - BMAD: the first run installs `bmad-method` 6.12.0 into the project if it
   isn't there. An existing install is left alone. Set `BMAD_VERSION` to pin
   another release.
