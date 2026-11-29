@@ -4495,6 +4495,21 @@ class Preflight(unittest.TestCase):
         rc, out = self.run_it("DATABASE_URL=postgres:///app\n", self.PROFILE)
         self.assertIn("postgres skip (DATABASE_URL names no host", out[1])
 
+    def test_the_profile_host_and_port_win_over_the_url(self):
+        port, down = self.listening(), self.free_port()
+        url = f"DATABASE_URL=postgres://u@127.0.0.1:{down}/app\n"
+        prof = dict(self.PROFILE, database={"per_worktree": True, "host": "127.0.0.1", "port": port})
+        self.assertEqual(self.run_it(url, prof)[1][1], f"postgres ok 127.0.0.1:{port}")
+        # A port alone keeps the URL's host.
+        prof = dict(self.PROFILE, database={"per_worktree": True, "port": port})
+        self.assertEqual(self.run_it(url, prof)[1][1], f"postgres ok 127.0.0.1:{port}")
+
+    def test_a_host_that_cannot_go_into_a_url_is_broken(self):
+        prof = dict(self.PROFILE, database={"per_worktree": True, "host": "db#x"})
+        rc, out = self.run_it("DATABASE_URL=postgres://u@127.0.0.1:1/app\n", prof)
+        self.assertEqual(out[1], 'postgres BROKEN (database.host "db#x" is not a host name or address (IPv6 without brackets))')
+        self.assertEqual(rc, 1)
+
     def test_hive_checks_its_fixed_port(self):
         # No profile and a postgres DATABASE_URL: hive-factory's container port.
         rc, out = self.run_it("DATABASE_URL=postgres://u@db.example:5432/app\n")
@@ -4516,6 +4531,54 @@ class Preflight(unittest.TestCase):
         skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
         self.assertIn('bash "<skill>/scripts/preflight.sh" "<root>"', skill)
         self.assertNotIn("require('net').connect(55432", skill)
+
+
+class ProjectValues(unittest.TestCase):
+    """One project's values (its port, database names, container, roles and
+    branch prefix) were written into SKILL.md, the references and five
+    scripts. They are now profile keys whose defaults live in lib-db.sh."""
+
+    VALUES = re.compile(r"55432|hive_pb|hive-postgres|hive_owner|hive_app")
+
+    def test_the_defaults_live_only_in_lib_db_and_the_profile_docs(self):
+        plugin = os.path.dirname(os.path.dirname(SKILL_DIR))
+        hits = []
+        for dirpath, dirnames, files in os.walk(plugin):
+            dirnames[:] = [d for d in dirnames if d not in ("tests", "__pycache__")]
+            for f in files:
+                path = os.path.join(dirpath, f)
+                if f in ("lib-db.sh", "profile.py"):
+                    continue
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    hits += [f"{os.path.relpath(path, plugin)}:{i}" for i, line in enumerate(fh, 1)
+                             if self.VALUES.search(line)]
+        self.assertEqual(hits, [])
+
+    def branch(self, profile, *args):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        if profile is not None:
+            os.makedirs(os.path.join(root, ".claude"))
+            with open(os.path.join(root, ".claude", "bmad-batch-project.json"), "w") as fh:
+                json.dump(profile, fh)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "profile.py"), "branch", root, *args],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout.strip()
+
+    def test_branch_fills_the_pattern(self):
+        self.assertEqual(self.branch({"base": "main", "branch_pattern": "contoso/{type}-{slug}"}, "feat", "my-run"),
+                         (0, "contoso/feat-my-run"))
+
+    def test_no_pattern_or_no_profile_leaves_it_to_the_repository(self):
+        self.assertEqual(self.branch({"base": "main"}, "feat", "my-run"), (1, ""))
+        self.assertEqual(self.branch(None, "feat", "my-run"), (1, ""))
+
+    def test_an_unusable_pattern_or_slug_is_refused(self):
+        for prof, slug in (({"branch_pattern": "contoso/{type}"}, "x"), ({"branch_pattern": "{type}/{slug}"}, "a b"),
+                           ({"branch_pattern": "a..{slug}"}, "x"), ({"branch_pattern": "{type}/{slug}"}, "")):
+            rc, out = self.branch(dict(prof, base="main"), "feat", slug)
+            self.assertEqual(rc, 2, (prof, slug))
+            self.assertTrue(out.startswith("BRANCH invalid: "), out)
 
 
 class AfterTheRun(unittest.TestCase):

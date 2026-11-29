@@ -24,8 +24,8 @@ the workers at the start of the run:
   and `no` between waves.
 
 Never name a test database in the prompt: the integration worktree's `.env`
-already points at its own (`hive_pb_<name>_test`), and the prompt below says
-so. A dispatch that named `hive_factory_test` sent synthesis to the shared one.
+already points at its own, and the prompt below says so; a named one sends
+synthesis to the shared database.
 
 Merge-script output, interface lines and the state file keep the agent's own
 reading small: it opens a spec or a file only where a check points at it.
@@ -40,7 +40,7 @@ out. `<runs>` and `<slug>` are the run's, as in SKILL.md. `<iface>` is
 the freeze (it may not exist), or `none` without an intake.
 
 `<ci ignore>` is the profile's `ci.ignore` joined with commas (`Acceptance`
-for hive-factory, which has no profile), or empty. `<ci timeout>` is its
+for a project with no profile), or empty. `<ci timeout>` is its
 `ci.timeout` in minutes, 60 by default.
 
 ---
@@ -86,10 +86,9 @@ off (setup said so): "off".
 
 PR tool: `<pr>` (from the run's setup: az, gh or none).
 
-Test database: the one `<iwt>/.env` names (its DATABASE_URL, which the
-suite routes to `<that name>_test` in hive-factory), private to this
-worktree. Never point a run at a shared one such as `hive_factory_test`, and
-never set DATABASE_URL or TEST_DATABASE_URL by hand: other worktrees' suites
+Test database: the one `<iwt>/.env` names (its DATABASE_URL, plus the suffix
+its suite appends, if any), private to this worktree. Never point a run at a
+shared one, and never set DATABASE_URL or TEST_DATABASE_URL by hand: other worktrees' suites
 would delete your rows.
 
 Read `<iwt>/AGENTS.md` first. Then record where your own work starts:
@@ -247,7 +246,7 @@ bash "<skill>/scripts/linux-tests.sh" "<iwt>"
 When something fails, find the cause in the merged code and fix it, then commit
 the fix as `fix(merge): ...`. Don't weaken, skip or delete tests to get green.
 Checks that fail by design in this project, `<ci ignore>`, are ignored here and on
-the server (hive-factory's pipeline `Acceptance` stage, for example).
+the server (a pipeline's `Acceptance` stage, for example).
 
 **Stop and report if you're stuck.** A failing test is fixed until it
 passes: fix the code, never weaken, skip or delete the test. Two fix rounds

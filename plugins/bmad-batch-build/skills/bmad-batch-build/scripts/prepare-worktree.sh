@@ -131,15 +131,15 @@ fi
 # failures that pass when a suite runs alone. With --db-template the database
 # is cloned from the run's migrated template (lib-db.sh, db-template.sh), so
 # the suite finds it ready. When the clone fails (Postgres down, a connection
-# open on the template), hive-factory's test setup creates, migrates and seeds
-# <db>_test from DATABASE_URL as before, and a profiled project keeps the
+# open on the template), the test setup of a project with no profile creates,
+# migrates and seeds <db>_test from DATABASE_URL as before, and a profiled project keeps the
 # shared database in .env, since nothing would create its private one. A
 # project with no database gets none of this. *_FILE secrets stay in the main
 # checkout and are referenced by absolute path, never copied.
-db="hive_pb_$(db_ident "$name")"
 dbmode=$(db_mode "$root")
+db=$(db_name "$root" "$dbmode" "$name")
 if [ "$dbmode" != none ] && [ -n "$db_template" ]; then
-  target="$db$(db_suffix "$root" "$dbmode")"
+  target="$db$(db_conf "$root" "$dbmode" test_suffix)"
   if db_clone "$root" "$dbmode" "$db_template" "$target"; then
     echo "test database: $target, cloned from $db_template" >&2
   else
@@ -152,7 +152,7 @@ fi
 if [ -f "$root/.env" ] && [ "$dbmode" = none ]; then
   sed -E -e "s#^([A-Z_]+_FILE)=(secrets/.*)#\1=$root/\2#" "$root/.env" > "$wt/.env"
 elif [ -f "$root/.env" ]; then
-  sed -E -e "$(db_url "$dbmode" "$db")" -e "s#^([A-Z_]+_FILE)=(secrets/.*)#\1=$root/\2#" "$root/.env" > "$wt/.env"
+  sed -E -e "$(db_url "$root" "$dbmode" "$db")" -e "s#^([A-Z_]+_FILE)=(secrets/.*)#\1=$root/\2#" "$root/.env" > "$wt/.env"
 fi
 # Vitest starts one worker per CPU by default. With several suites running at
 # once across worktrees and sessions that crashed workers, so every run in this

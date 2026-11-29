@@ -149,10 +149,10 @@ Every agent name below is written with this prefix: `<agents>bmad-batch-worker`,
 `<agents>bmad-batch-planner` (launched by each worker), `<agents>bmad-batch-synthesis`,
 `<agents>haiku-implementer` and `<agents>bmad-batch-enhancer`; in fallback mode each is launched as above.
 
-**Branch names follow the repository.** `<run branch>` is the name for a
-branch of type `<type>` (feat, fix, ...) about `<slug>`, in the convention the
-repository's AGENTS.md or CLAUDE.md states (in hive-factory,
-`jayson/<type>-<slug>`). Without a stated convention it is `<type>/<slug>`.
+**Branch names follow the repository.** `<run branch>` (type `<type>`, about
+`<slug>`) is what `python "<skill>/scripts/profile.py" branch "<root>" <type> <slug>`
+prints; with no `branch_pattern` (exit 1) it follows AGENTS.md or CLAUDE.md,
+else `<type>/<slug>`. On `BRANCH invalid`, fix the pattern with `profile.py set`.
 
 **Adapt to the project.** The scripts install, build and test with the
 commands in the project profile, `<root>/.claude/bmad-batch-project.json`
@@ -175,7 +175,8 @@ commands in the project profile, `<root>/.claude/bmad-batch-project.json`
   without prompting; `targeted.test` keeps the `<files>` placeholder. For a project
   with a database, keep `database.per_worktree` on and set `database.migrate`
   (`{"dir", "cmd"}`, the command that migrates the database DATABASE_URL names)
-  and `database.test_suffix` when the suite appends one to that name; every
+  and `database.test_suffix` when the suite appends one to that name (the
+  server, container, name prefix and grants are keys too); every
   worktree then gets a private test database cloned from a migrated template
   (see `profile.py`). Without `migrate` the worktrees share the database. When the project is a web app or an API
   that a script can drive, and the docs say how to start it, set `app`
@@ -874,11 +875,11 @@ approved intake or approve the new one (a real failure, so it may ask).
 The ticket call finishes long before the workers; its notification may arrive
 while they run. Just note it.
 
-Each worktree gets its own `.env` that points at a private test database,
-`hive_pb_<name>_test`, cloned from the template (or, when that failed, created
-and migrated by the test setup). Workers and synthesis then
-run the DB suites side by side without deleting each other's rows. Never `cd`
-your own shell into a worktree.
+Each worktree gets its own `.env` that points at a private test database
+(named from the profile's `database.test_prefix`; see `profile.py`), cloned
+from the template (or, when that failed, created and migrated by the test
+setup). Workers and synthesis then run the DB suites side by side without
+deleting each other's rows. Never `cd` your own shell into a worktree.
 
 ## 5. Run the waves
 

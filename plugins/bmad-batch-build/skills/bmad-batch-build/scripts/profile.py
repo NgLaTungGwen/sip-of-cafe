@@ -1,11 +1,12 @@
 """The project profile: the commands this repository builds, tests and installs
-with, so the skill adapts to it instead of assuming hive-factory's layout.
+with, so the skill adapts to it instead of assuming one project's layout.
 
 usage: python profile.py detect <root> [--write]   draft a profile from the files
        python profile.py check  <root>             "PROFILE ok|stale|unconfirmed|none ..."
        python profile.py show   <root>             summary for the approval table
        python profile.py confirm <root>            mark it confirmed (after approval)
        python profile.py get <root or worktree> <key>
+       python profile.py branch <root> <type> <slug>   the run's branch name, from branch_pattern
        python profile.py set <root> <key[.field]> <JSON value>   change one field
                                                 (e.g. set . suite '{"dir": ".", "cmd": "npm test"}')
 
@@ -44,17 +45,28 @@ a private test database, cloned from a template migrated once per run
 
     "database": {"env": "DATABASE_URL", "per_worktree": true,
                  "migrate": {"dir": ".", "cmd": "npm run db:migrate"},
-                 "container": "postgres", "test_suffix": "",
+                 "container": "postgres", "test_prefix": "contoso_t", "test_suffix": "",
+                 "host": "127.0.0.1", "port": 5432,
                  "template_sql": "...", "clone_sql": "GRANT CONNECT ON DATABASE {db} TO app"}
 
 "migrate" runs in the main checkout with DATABASE_URL and
 MIGRATION_DATABASE_URL pointed at the template; without it there is no
 template and the worktrees share the database in .env. "container" is the
-Docker container psql runs in as postgres (default hive-postgres).
+Docker container psql runs in as postgres. "test_prefix" starts the name of
+every database the run makes (<prefix>_<run>_template, <prefix>_<worktree>).
 "test_suffix" is what the suite appends to the database name in .env
-(hive-factory's "_test"; default none). "template_sql" runs inside the new
+(default none). "host" and "port" move the worktrees' DATABASE_URL and
+MIGRATION_DATABASE_URL to that server, and preflight.sh checks it; left out,
+each comes from the DATABASE_URL in .env. "template_sql" runs inside the new
 template before the migration, "clone_sql" after each clone. "per_worktree":
-false turns it all off.
+false turns it all off. A key left out takes the default lib-db.sh db_conf
+gives: hive-postgres for "container" and hive_pb for "test_prefix", nothing
+for the rest. A project with no profile at all gets the full set of defaults
+there (127.0.0.1:55432, suffix _test, that layout's grants).
+
+An optional "branch_pattern" names the run's branches, with {type} (feat,
+fix, ...) and {slug}, for example "contoso/{type}-{slug}"; `branch` fills it
+in. Without one the orchestrator follows AGENTS.md, else {type}/{slug}.
 
 An optional "merge_message" (e.g. "chore(merge): {title}") replaces the
 "merge: {title}" message merge-units.sh gives each unit merge, for a
@@ -273,6 +285,8 @@ def show(prof):
     out.append(f"targeted: {t.get('dir')}: test `{t.get('test')}`, typecheck `{t.get('typecheck')}`" if t else "targeted: none")
     out += [f"after merge: {c['dir']}: {c['cmd']}" for c in prof.get("after_merge") or []]
     out.append(f"database: {json.dumps(prof.get('database'))}")
+    if prof.get("branch_pattern"):
+        out.append(f"branches: {prof['branch_pattern']}")
     c = prof.get("ci")
     out.append(f"ci: ignore {', '.join(c.get('ignore') or []) or 'nothing'}, wait {c.get('timeout', 60)} min" if c else "ci: defaults")
     a = prof.get("app")
@@ -294,6 +308,24 @@ def get(prof, key):
     if isinstance(v, dict):
         return "\n".join(f"{k}\t{'' if x is None else x}" for k, x in v.items())
     return str(v)
+
+
+def branch(prof, kind, slug):
+    """The run's branch for <kind> and <slug> from the profile's
+    branch_pattern: (name, None), (None, None) when there is no pattern, or
+    (None, why) when the pattern or the result is not usable."""
+    pattern = (prof or {}).get("branch_pattern")
+    if not pattern:
+        return None, None
+    if not isinstance(pattern, str) or "{slug}" not in pattern:
+        return None, f"branch_pattern {pattern!r} has no {{slug}}, so every run would get one branch"
+    for name, v in (("type", kind), ("slug", slug)):
+        if not v or not all(c.isalnum() or c in "-_." for c in v):
+            return None, f"{name} {v!r} must be letters, digits, '-', '_' or '.'"
+    name = pattern.replace("{type}", kind).replace("{slug}", slug)
+    if subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True).returncode != 0:
+        return None, f"{name!r} is not a valid branch name; fix branch_pattern"
+    return name, None
 
 
 def main(args):
@@ -349,6 +381,18 @@ def main(args):
         prof["fingerprint"] = fingerprint(root_of(root))
         save(root_of(root), prof)
         print(f"PROFILE confirmed {prof['confirmed']}")
+        return 0
+    if cmd == "branch":
+        if len(args) < 4:
+            print("usage: profile.py branch <root> <type> <slug>")
+            return 2
+        name, why = branch(prof, args[2], args[3])
+        if why:
+            print(f"BRANCH invalid: {why}")
+            return 2
+        if name is None:
+            return 1
+        print(name)
         return 0
     if cmd == "get":
         v = get(prof, args[2])

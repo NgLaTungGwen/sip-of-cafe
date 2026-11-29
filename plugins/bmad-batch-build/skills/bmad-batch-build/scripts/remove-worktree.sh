@@ -36,7 +36,7 @@ here=$(dirname "${BASH_SOURCE[0]}")
 . "$here/lib-db.sh"
 mode=$(db_mode "$root")
 if [ "$mode" != none ]; then
-  db="hive_pb_$(db_ident "$name")$(db_suffix "$root" "$mode")"
+  db="$(db_name "$root" "$mode" "$name")$(db_conf "$root" "$mode" test_suffix)"
   db_drop "$root" "$db" || echo "could not drop $db" >&2
 fi
 

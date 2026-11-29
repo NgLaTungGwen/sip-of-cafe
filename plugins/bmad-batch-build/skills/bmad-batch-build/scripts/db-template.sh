@@ -8,8 +8,8 @@
 #
 # Prints `DB-TEMPLATE <name>`, or `DB-TEMPLATE none: <why>`, and exits 0 either
 # way: without a template each worktree falls back to what it did before (the
-# hive-factory suite creates and migrates its own database; a profiled project
-# shares the one in .env). A project with no database is "none" at once, with
+# suite of a project with no profile creates and migrates its own database; a
+# profiled project shares the one in .env). A project with no database is "none" at once, with
 # no docker call.
 #
 # The migration runs in the main checkout, which has node_modules, with
@@ -23,7 +23,7 @@ here=$(dirname "${BASH_SOURCE[0]}")
 . "$here/lib-profile.sh"
 . "$here/lib-db.sh"
 mode=$(db_mode "$root")
-tpl="hive_pb_$(db_ident "$run")_template"
+tpl="$(db_name "$root" "$mode" "$run")_template"
 
 if [ "${3:-}" = --drop ]; then
   [ "$mode" = none ] && exit 0
@@ -51,12 +51,12 @@ git -C "$root" diff --quiet HEAD -- 2>/dev/null || none "the main checkout has u
 db_drop "$root" "$tpl" > /dev/null 2>&1 || true
 db_psql "$root" postgres "CREATE DATABASE $tpl" > /dev/null 2>&1 || none "could not create $tpl (is Postgres up?)"
 failed() { db_drop "$root" "$tpl" > /dev/null 2>&1; none "$*"; }
-sql=$(db_sql "$root" "$mode" clone_sql)
+sql=$(db_conf "$root" "$mode" clone_sql)
 [ -z "$sql" ] || db_psql "$root" postgres "${sql//\{db\}/$tpl}" > /dev/null 2>&1 || failed "clone_sql failed on $tpl"
-sql=$(db_sql "$root" "$mode" template_sql)
+sql=$(db_conf "$root" "$mode" template_sql)
 [ -z "$sql" ] || db_psql "$root" "$tpl" "$sql" > /dev/null 2>&1 || failed "template_sql failed on $tpl"
 
-rewrite=$(db_url "$mode" "$tpl")
+rewrite=$(db_url "$root" "$mode" "$tpl")
 url_of() { grep "^$1=" "$root/.env" | head -1 | tr -d '\r' | sed -E "$rewrite" | cut -d= -f2-; }
 url=$(url_of DATABASE_URL) mig=$(url_of MIGRATION_DATABASE_URL)
 log=$(mktemp)

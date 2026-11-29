@@ -666,7 +666,10 @@ Without a profile file, the scripts fall back to their original behaviour,
 which was built for a Node monorepo:
 - a root `npm ci`;
 - `packages/contracts`, and `apps/` with bun;
-- a per-worktree Postgres test database on `127.0.0.1:55432`.
+- a per-worktree Postgres test database at `127.0.0.1:55432`, in the
+  `hive-postgres` container. A profile's `database` sets its own `host`,
+  `port`, `container`, `test_prefix`, `test_suffix` and grants SQL, and
+  `branch_pattern` names the run's branches (see `scripts/profile.py`).
 
 A repository with no lockfile at its root still installs and runs checks per
 package folder.
