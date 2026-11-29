@@ -786,7 +786,9 @@ Any other command goes through your normal permission rules.
   trivial test through the queue. A broken test setup stops the run in
   seconds.
 - **Cost and time:** `cost-report.py --record` writes the run's cost, time,
-  cache use and review coverage. It adds one row per run to
+  cache use and review coverage, with the orchestrator's own cache writes and
+  its re-writes after idle gaps apart (it has no 1-hour cache, so later steps
+  such as the deploy check are cheaper in a new session). It adds one row per run to
   `~/.claude/bmad-batch-runs/runs.jsonl`, across all projects and with the
   machine's CPUs and RAM. It also sweeps up any run that wasn't recorded, and
   keeps gzipped logs, because Claude Code deletes transcripts after 30 days.

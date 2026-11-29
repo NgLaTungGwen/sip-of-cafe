@@ -77,6 +77,12 @@ Paths in this skill:
 
 ## 0. Set up
 
+**A later step of an earlier run** (the user names a run's slug or PR for
+its deploys, a review, clean-up or tickets not linked):
+don't start a run and skip setup. Get `<runs>` with `run_dir.py`, read
+`<runs>/<slug>.md` for the PR, branches, worktrees and tickets, and go
+straight to that step ("After the summary", section 9).
+
 **The commands in this skill are bash.** Run them with the Bash tool. When
 this session has no Bash tool, only PowerShell (Claude Code on Windows can be
 set up that way), run each one as `bash -c '<command>'` through PowerShell:
@@ -277,8 +283,8 @@ It writes the template with the Source prompt filled in, prints the intake's
 path, and writes `INTAKE start` into the run file. It refuses to overwrite an
 existing intake: a resumed run keeps its own. Record the run at
 `<runs>/<slug>.md`. That file holds the source summary, the units, their
-branches and worktrees, and their gate results. Keep it updated after every
-step so the run can be resumed.
+branches and worktrees, their gate results and, at the end, the PR link.
+Keep it updated after every step so the run can be resumed.
 
 **Map the code** without reading it yourself. Your context is re-written in
 full every time a worker, synthesis or the user answers after a long gap,
@@ -1119,8 +1125,9 @@ Then end with a short summary:
   findings it would have caught. Offer to add the ones the user picks, as a
   separate small change after this PR.
 - anything the user should look at first
-- the `recorded` line from the call above: cost, time, and whether the 1-hour
-  cache took effect and any agent ran out of turns. Pass a `WARNING:` line
+- the `recorded` line from the call above: cost, time, this session's own
+  cache writes and idle re-writes, and whether the 1-hour cache took effect
+  and any agent ran out of turns. Pass a `WARNING:` line
   under it on word for word.
 - **What happened:** the `journal:` line from the call above, then the
   journal's problems, failures first: one line each with who, what and how
@@ -1128,6 +1135,10 @@ Then end with a short summary:
   every skill issue. Say plainly when nothing went wrong.
 
 Don't remove the worktrees. Offer to clean them up after the PR merges.
+End with one line: the later steps (deploys, a review, clean-up, linking
+tickets) cost less in a new session that invokes this skill with
+`<step> for run <slug>`, because this session has no 1-hour cache and its
+first reply after hours re-writes the whole run's context.
 
 ### After the summary
 

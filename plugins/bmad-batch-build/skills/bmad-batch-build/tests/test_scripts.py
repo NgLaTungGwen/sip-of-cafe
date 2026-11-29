@@ -4296,6 +4296,42 @@ class CacheWarning(unittest.TestCase):
         self.assertIn("warning = cache_warning(row)", record.split("\ndef ")[0])
 
 
+class OrchestratorCache(unittest.TestCase):
+    """#6: the main session has no 1-hour cache, and its re-writes after a
+    wave or the approval were mixed into the run's idle total."""
+
+    def test_main_session_writes_and_idle_rewrites_are_reported_apart(self):
+        cost = load("cost_report_main", "cost-report.py")
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        session = os.path.join(d, "s1.jsonl")
+
+        def turn(i, t, cw):
+            return {"type": "assistant", "timestamp": t, "message": {
+                "id": f"m{i}", "model": "claude-opus-4-1", "content": [{"type": "text", "text": "x"}],
+                "usage": {"input_tokens": 10, "cache_creation_input_tokens": cw, "output_tokens": 5}}}
+        write_jsonl(session, [
+            {"type": "user", "timestamp": "2026-11-20T10:00:00Z",
+             "message": {"content": "<command-name>/bmad-batch-build</command-name>"}},
+            turn(1, "2026-11-20T10:00:05Z", 40000),
+            turn(2, "2026-11-20T10:02:00Z", 3000),   # warm: not a re-write
+            turn(3, "2026-11-20T10:50:00Z", 50000),  # after a 48-minute wave
+            turn(4, "2026-11-20T12:00:00Z", 60000),  # after the approval
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            row = cost.report([session])[0]
+        pin = cost.price("claude-opus-4-1")[0]
+        self.assertEqual(row["main_idle_writes"], 2)
+        self.assertAlmostEqual(row["usd_main_idle_max"], round(110000 * 1.25 * pin / 1e6, 2))
+        self.assertAlmostEqual(row["usd_main_write"], round(153000 * 1.25 * pin / 1e6, 2))
+        line = cost.orchestrator_cache(row)
+        self.assertRegex(line, r"^orchestrator cache writes \$[\d.]+ \(idle re-writes ≤\$[\d.]+ after 2 gap\(s\)\)$")
+        self.assertEqual(cost.orchestrator_cache({"usd": 1}), "orchestrator cache writes unknown")
+        with open(os.path.join(SCRIPTS, "cost-report.py"), encoding="utf-8") as fh:
+            record = fh.read().split("def record(")[1]
+        self.assertIn("{orchestrator_cache(row)}", record.split("\ndef ")[0])
+
+
 class Preflight(unittest.TestCase):
     """The preflight was a node one-liner in SKILL.md, hard-wired to
     127.0.0.1:55432, with the rule for when to run it in prose."""

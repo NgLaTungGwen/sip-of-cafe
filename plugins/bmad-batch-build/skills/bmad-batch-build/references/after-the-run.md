@@ -52,7 +52,9 @@ run's $318:
 
 The deploy pipelines run on `<base>` after someone merges the PR, so they are
 checked when the user says the PR is merged or asks how the deploys went
-(`/loop 15m check the deploys of <slug>` keeps checking). In one Bash call:
+(`/loop 15m check the deploys of <slug>` keeps checking; start it in a new
+session, whose small context is cheap to re-write every 15 minutes, not in
+the run's own). In one Bash call:
 
 ```bash
 python "<skill>/scripts/ci-status.py" deploy <pr id> --root "<iwt>" --wait 240 [--ignore "<ci ignore>"]

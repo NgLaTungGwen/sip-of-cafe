@@ -39,6 +39,8 @@ SCHEMA = 1
 
 # Numeric and categorical fields copied from a runs.jsonl row as they are.
 KEEP = ["start", "usd", "usd_by_role", "usd_idle_max", "mtok_in", "ktok_out", "mtok_w1h_subagents",
+        # The orchestrator's own cache writes and idle re-writes; null on older rows.
+        "usd_main_write", "usd_main_idle_max", "main_idle_writes",
         "min_wall", "min_user_wait", "min_ask", "min_typed", "questions", "min_slowest_worker", "min_synthesis", "min_rest", "workers",
         "units_reviewed", "units_haiku", "first_review_high_medium", "units_with_high",
         "fix_merge_commits", "max_turns", "by_role", "turn_budget_hit", "system_map",
