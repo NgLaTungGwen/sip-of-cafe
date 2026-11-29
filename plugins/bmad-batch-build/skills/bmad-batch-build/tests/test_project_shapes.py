@@ -539,6 +539,24 @@ class HiveFactoryShape(unittest.TestCase):
             self.assertIn(same(legacy), toml)
         self.assertIn("this project's hotspots: packages/contracts/**, compose/db/migrations/**", toml)
 
+    def test_a_profile_written_before_the_new_fields_keeps_working(self):
+        # AC-4: no hotspots, no other_packages, no when_changed (as 0.22.4 wrote it).
+        old = {k: v for k, v in self.prof.items() if k not in ("hotspots", "other_packages")}
+        old["install"] = [{"dir": s["dir"], "cmd": s["cmd"]} for s in old["install"]]
+        old["after_merge"] = [{"dir": "apps", "cmd": "bun run contracts:sync"}]
+        profile.save(self.root, old)
+        affected = load("hive_affected_old", "affected.py")
+        # The hotspots are detected, so the shared package still forces the full suite.
+        out = affected.tests(self.root, "BASE", ["packages/contracts/src/index.ts"])
+        self.assertEqual([(d, c) for _, d, c, _ in out], [(".", "npm run test")])
+        self.git("checkout", "-q", "-B", "u1", "main")
+        write(os.path.join(self.root, "api/src/a.ts"), "changed\n")
+        self.git("commit", "-qam", "u1")
+        self.git("checkout", "-q", "-B", "int", "main")
+        out, calls = self.run_script("merge-units.sh", self.root, "--installed", self.init, "u1:unit one")
+        # A step without when_changed runs after every merge, as before.
+        self.assertEqual(calls, ["bun run contracts:sync @ apps"], out)
+
     def test_without_a_profile_the_scripts_choose_the_same(self):
         # No profile at all (a project the setup never saw): the same commands.
         os.remove(profile.path_of(self.root))
