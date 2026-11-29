@@ -3881,5 +3881,71 @@ class IntakeEndToEnd(unittest.TestCase):
         self.assertRegex(run, r"INTAKE start \S+Z[\s\S]*INTAKE approved \S+Z")
 
 
+
+class VersionSource(unittest.TestCase):
+    """VERSION stayed at 0.17.3 while plugin.json went to 0.21.5: runs.jsonl
+    tagged every run 0.17.3, the guard took every cached plugin copy for this
+    one, and ship-enhancement.sh's exact-match sed left plugin.json behind."""
+
+    def test_version_files_agree(self):
+        plugin = os.path.join(os.path.dirname(os.path.dirname(SKILL_DIR)), ".claude-plugin", "plugin.json")
+        if not os.path.exists(plugin):
+            self.skipTest("a copied install has no plugin.json")
+        with open(os.path.join(SKILL_DIR, "VERSION"), encoding="utf-8") as fh:
+            version = fh.read().split()[0]
+        with open(plugin, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["version"], version)
+
+    def test_stale_label_is_corrected_when_read(self):
+        store = tempfile.mkdtemp()
+        rows = [{"session": "a", "slug": "early", "start": "2026-11-19T00:21:43Z", "skill_version": "0.17.3"},
+                {"session": "b", "slug": "late", "start": "2026-11-25T03:33:52Z", "skill_version": "0.17.3"},
+                {"session": "c", "slug": "new", "start": "2026-11-29T03:00:00Z", "skill_version": "0.21.6"}]
+        item = {"bucket": "tool_error", "who": "worker u1", "count": 1, "detail": "same problem"}
+        for r in rows:
+            r["journal"] = {"items": [item]}
+        with open(os.path.join(store, "runs.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in rows))
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": store}):
+            m = load("metrics_versions", "metrics.py")
+            got = {r["slug"]: r["skill_version"] for r in m.bundle(clear=True)["runs"]}
+            self.assertEqual(got, {"early": "0.17.3", "late": "0.17.3+", "new": "0.21.6"})
+            summary = load("runs_summary_versions", "runs-summary.py")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                summary.main(["--problems"])
+            self.assertIn("[0.17.3, 0.17.3+, 0.21.6]", out.getvalue())
+            # The file itself is not rewritten.
+            with open(os.path.join(store, "runs.jsonl"), encoding="utf-8") as fh:
+                self.assertEqual([json.loads(x)["skill_version"] for x in fh], ["0.17.3", "0.17.3", "0.21.6"])
+
+    def test_ship_bumps_both_files_from_the_higher_version(self):
+        rel = "plugins/bmad-batch-build"
+        stub = "#!/usr/bin/env bash\nexit 0\n"
+        origin, git = git_repo({
+            f"{rel}/.claude-plugin/plugin.json": json.dumps({"name": "bmad-batch-build", "version": "0.21.5"}, indent=2) + "\n",
+            f"{rel}/skills/bmad-batch-build/VERSION": "0.17.3 2026-11-18\n",
+            f"{rel}/skills/bmad-batch-build/scripts/self-test.sh": stub,
+            f"{rel}/skills/bmad-batch-build/scripts/install-skill.py": "",
+            "a.txt": "a\n"})
+        subprocess.run(git + ["config", "receive.denyCurrentBranch", "updateInstead"], check=True)
+        store = tempfile.mkdtemp().replace("\\", "/")
+        src = os.path.join(store, "src", "sip-of-cafe")
+        subprocess.run(["git", "clone", "-q", origin, src], check=True)
+        sgit = ["git", "-C", src, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(sgit + ["checkout", "-q", "-b", "enhance/x"], check=True)
+        with open(os.path.join(src, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("b\n")
+        subprocess.run(sgit + ["commit", "-q", "-am", "fix: x"], check=True)
+        env = dict(os.environ, BMAD_RUNS_DIR=store, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "ship-enhancement.sh"), "enhance/x"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        show = lambda path: subprocess.run(git + ["show", f"main:{path}"], capture_output=True, text=True).stdout
+        self.assertEqual(json.loads(show(f"{rel}/.claude-plugin/plugin.json"))["version"], "0.21.6")
+        self.assertEqual(show(f"{rel}/skills/bmad-batch-build/VERSION").split()[0], "0.21.6")
+
+
 if __name__ == "__main__":
     unittest.main()

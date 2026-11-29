@@ -15,7 +15,13 @@ branch=${1:?usage: ship-enhancement.sh <enhance branch>}
 store="${BMAD_RUNS_DIR:-$HOME/.claude/bmad-batch-runs}"
 src="$store/src/sip-of-cafe"
 rel="plugins/bmad-batch-build"
-py=$(command -v python || command -v python3)
+# The first Python 3 that runs (python3 can be the Windows Store stub, python
+# can be Python 2).
+py=""
+for c in python3 python py; do
+  command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null && { py=$c; break; }
+done
+[ -n "$py" ] || { echo "ship: no Python 3 found (tried python3, python, py)"; exit 1; }
 
 git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || { echo "ship: no source clone at $src"; exit 1; }
 git -C "$src" rev-parse --verify -q "$branch" >/dev/null || { echo "ship: no branch $branch"; exit 1; }
@@ -48,10 +54,27 @@ if ! git merge -q --squash "$branch" 2>/dev/null; then
   fi
 fi
 git checkout -q origin/main -- "$rel/.claude-plugin/plugin.json" "$rel/skills/bmad-batch-build/VERSION"
-old=$(cut -d' ' -f1 "$rel/skills/bmad-batch-build/VERSION" | tr -d '\r')
+# The higher of the two files' versions, so a drifted VERSION never sets the
+# release below the version already published.
+old=$("$py" -c "import json,sys
+a = open(sys.argv[1]).read().split()[0]
+b = json.load(open(sys.argv[2]))['version']
+print(max(a, b, key=lambda v: tuple(int(x) for x in v.split('.'))))" \
+  "$rel/skills/bmad-batch-build/VERSION" "$rel/.claude-plugin/plugin.json" | tr -d '\r')
+[ -n "$old" ] || { echo "ship: could not read the current version; nothing pushed"; exit 1; }
 new="${old%.*}.$(( ${old##*.} + 1 ))"
 printf '%s %s\n' "$new" "$(date +%F)" > "$rel/skills/bmad-batch-build/VERSION"
-sed -i "s/\"version\": \"$old\"/\"version\": \"$new\"/" "$rel/.claude-plugin/plugin.json"
+# plugin.json gets the new version whatever it held: until 0.21.6 the two files
+# drifted apart (VERSION 0.17.3, plugin.json 0.21.5) and an exact-match sed
+# then left plugin.json behind.
+"$py" - "$rel/.claude-plugin/plugin.json" "$new" <<'PY' || { echo "ship: could not set the version in plugin.json; nothing pushed"; exit 1; }
+import json, sys
+path, new = sys.argv[1], sys.argv[2]
+data = json.load(open(path, encoding="utf-8"))
+data["version"] = new
+with open(path, "w", encoding="utf-8", newline="\n") as fh:
+    fh.write(json.dumps(data, indent=2) + "\n")
+PY
 
 roots=()
 if [ -f "$store/install/installs.json" ]; then
