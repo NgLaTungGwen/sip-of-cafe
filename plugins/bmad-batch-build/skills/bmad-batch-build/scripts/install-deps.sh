@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a worktree's dependencies through the machine-wide queue.
 #
-# usage: install-deps.sh <worktree> [--apps]
+# usage: install-deps.sh <worktree>
 #
 # Runs the project profile's install steps, in order: each package folder's
 # dependency install, then the prebuild steps (a shared package's build, code
@@ -14,7 +14,7 @@
 # while the worker plans instead of before.
 set -uo pipefail
 
-wt=${1:?usage: install-deps.sh <worktree> [--apps]}
+wt=${1:?usage: install-deps.sh <worktree>}
 heavy="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy.sh"
 
 step() {
