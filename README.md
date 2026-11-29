@@ -120,6 +120,18 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.0:** ships can be undone, and failures leave a trail.
+  `ship-enhancement.sh --rollback [<version>]` brings an earlier release
+  back as a new version, through the same self-test, push and install, and
+  `releases.jsonl` records every ship and rollback and the version each
+  project runs. When the ticket script still fails after its re-runs, the
+  run file says `TICKETS pending`, the PR says `Tickets: not linked
+  (<why>)`, and `--link-only` later creates and links only what is missing.
+  In fallback mode the guard knows the run's general-purpose agents by a
+  repo marker and lets them push and open PRs only from a prepared worktree,
+  and the run states its reduced limits. The cost report shows the
+  orchestrator's own cache writes and idle re-writes, and later steps start
+  in a new session. Tests no longer inherit GIT_* variables.
 - **0.21.9:** a thinner SKILL.md. The reviews after the PR opens, the
   deploy check, the enhance step and the clean-up moved to
   `references/after-the-run.md`. SKILL.md says when to read each one, so the
