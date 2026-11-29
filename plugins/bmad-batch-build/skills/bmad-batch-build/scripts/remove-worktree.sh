@@ -3,7 +3,7 @@
 #
 # usage: remove-worktree.sh <main-root> <name> <branch>
 #
-# npm workspaces put junctions in node_modules (node_modules/@hive/api -> api/).
+# npm workspaces put junctions in node_modules (node_modules/@contoso/api -> api/).
 # On Windows `git worktree remove` follows them and fails half-way, so every
 # junction is unlinked first. `rmdir` on a junction removes the link only,
 # never its target. The branch is deleted with -d, so an unmerged branch is

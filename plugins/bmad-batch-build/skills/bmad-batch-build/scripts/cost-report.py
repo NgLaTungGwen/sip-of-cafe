@@ -942,7 +942,7 @@ def find_run_file(root, slug, suffix):
     the legacy _runs folder), else the one file of that name in any project's
     run folder. --collect passes the session's folder as root, which is not
     always the checkout the run was planned in (review-merged-history: started
-    in the home folder, planned under hive-factory), so its files were lost."""
+    in the home folder, planned in the project's checkout), so its files were lost."""
     path = run_dir.find(root, slug, suffix) if root else None
     if not path:
         found = glob.glob(os.path.join(glob.escape(store_dir()), "runs", "*", glob.escape(slug),

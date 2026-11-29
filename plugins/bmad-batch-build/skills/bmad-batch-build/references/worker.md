@@ -28,12 +28,13 @@ The same file takes two waits off the worker's critical path:
 - **Only the tests the change reaches.** `scripts/affected-tests.sh`, pinned
   with the commit the worktree started at, runs `vitest run --changed <start>`
   in each touched vitest workspace (jest: `--changedSince`), and in a bun
-  workspace such as `apps/` the changed test files and the ones beside the
-  changed sources. It runs the full suite (and `apps/`'s `bun test`) only when
+  workspace the changed test files and the ones beside the changed sources.
+  It runs the full suite (the profile's, and its other packages' suites) only when
   the unit touches a path that can break any test: `affected.py`'s
-  `FORCE_FULL` list (packages/contracts, migrations, test setup, vitest,
-  vite, jest or tsconfig config, a package.json or lockfile, the profile), or
-  a workspace whose runner it doesn't know. The full suite runs once, in
+  `FORCE_FULL` list (migrations, test setup, vitest, vite, jest or tsconfig
+  config, a package.json or lockfile, the profile) or the profile's
+  `hotspots.force_full` (the pinned suite fact names them), or a workspace
+  whose runner it doesn't know. The full suite runs once, in
   synthesis.
 
 ## Dispatch prompt
@@ -123,8 +124,8 @@ Work only inside <wt>. Never read, edit or run anything elsewhere in <root> (the
       self-check in step 3 counts this unit's commits from it.
    b. Start the install as one Bash call with `run_in_background: true`, and
       don't wait for it:
-      bash "<skill>/scripts/bg.sh" run "<wt>" install "bash '<skill>/scripts/install-deps.sh' '<wt>' [--apps]"
-      (add `--apps` only if this unit touches apps/). It queues through
+      bash "<skill>/scripts/bg.sh" run "<wt>" install "bash '<skill>/scripts/install-deps.sh' '<wt>'"
+      It runs the project profile's install and prebuild steps, queues through
       heavy.sh and retries each step once. Planning needs only the checkout;
       the workflow's pinned facts say when to wait for the install.
    c. Read your part of the intake, once, before planning:
@@ -316,9 +317,8 @@ parallel unit:
 - Dispatch one worker at a time, in the order the split set, and wait for it.
   Before each dispatch, record `git -C <wt> rev-parse HEAD` (for the first
   unit, `origin/<base>`) as that unit's base.
-- The first unit's prompt is the one above. Add `--apps` to its step 0b if
-  **any** unit in the lane touches `apps/`. Later units find the install done,
-  so their waits return at once.
+- The first unit's prompt is the one above. Later units find the install
+  done, so their waits return at once.
 - Every lane unit's intent, the first one's included, starts with this line,
   so bmad-build-auto's branch check doesn't halt on the shared name:
   `This unit runs on the run's shared branch <branch> on purpose; the branch

@@ -120,6 +120,21 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.23.0:** the harness is project-agnostic: no script or prompt names a
+  project's package or folder. `profile.py detect` now drafts the prebuild
+  steps (shared workspace packages built to a gitignored folder, through
+  turbo, nx, pnpm or lerna, `tsc -b`, or per package; code generation) into
+  `install` and `after_merge`, the package folders the suite doesn't reach
+  (`other_packages`), and `hotspots`: `single_owner` (the intake's one-owner
+  rule) and `force_full` (what makes a unit run the full suite). An
+  `after_merge` or `install` step with `when_changed` re-runs after a merge
+  only when those paths or a lockfile changed, and merge-units now reinstalls
+  before it runs them. Without a profile the scripts run what detect would
+  draft; the old one-project fallbacks are gone, and a legacy install gets
+  its first profile from setup. A profile becomes stale when a prebuild input
+  changes (workspace lists, `turbo.json`, `nx.json`, tsconfig references).
+  New fields are optional. Tested on six repository shapes, one of them laid
+  out like the old fallback, which picks the same commands as 0.22.4.
 - **0.22.6:** every agent names its tools; the worker, synthesis and the
   enhancer no longer just block MCP tools, so they lose WebFetch, WebSearch
   and anything Claude Code adds later. Worker and synthesis get Read, Grep,
@@ -739,19 +754,39 @@ waits until `url` answers.
   - build, typecheck, lint and test checks from the package scripts;
   - the full test suite, and the targeted test and typecheck commands. The
     test runner is found in workspace members too.
+  - the prebuild steps a fresh worktree needs before typecheck or tests:
+    shared workspace packages built to a gitignored folder (through turbo,
+    nx, pnpm or lerna when you use one, `tsc -b` for project references, or
+    one build per package in dependency order), and code generation
+    (codegen scripts, prisma, graphql-codegen, buf, go generate, a Makefile
+    `codegen` target). They run after the install and again after a merge,
+    but only when the paths in their `when_changed`, or a lockfile, changed.
+  - `other_packages`: folders with their own lockfile that the main suite
+    doesn't reach (a bun app beside an npm workspace), checked with their own
+    commands, with their suites added to the full suite.
+  - `hotspots`: `single_owner` paths only one unit may change in a run (the
+    shared packages and migrations folders), and `force_full` paths that make
+    a unit run the full suite (those, plus lockfiles and test and TypeScript
+    configs).
   - whether `.env` names a database.
 
   Python, Go, Rust and .NET projects get basic defaults. The orchestrator then
   corrects the draft from your AGENTS.md, CLAUDE.md and README: for example, a
   rule like "use bun, never npm" changes every command. You confirm the result
-  in the approval table.
-- **Later runs:** the confirmed profile is reused. If a lockfile or a package
-  script changes, the profile is marked stale and shown to you again.
+  in the approval table, prebuild steps and hotspots included, and correct
+  any of it with `profile.py set` (for example
+  `set . hotspots.single_owner '["db/migrations/**"]'`).
+- **Later runs:** the confirmed profile is reused. If a lockfile, a package
+  script or a prebuild input (workspace lists, `turbo.json`, `nx.json`,
+  tsconfig references) changes, the profile is marked stale and shown to you
+  again. Every field added in 0.23.0 is optional: an older profile gets its
+  hotspots detected, and its steps run as they did.
 - **How the commands are used:**
   - **Workers:** install with `install`, and run `targeted` after every change
     and `suite` once per unit.
   - **Synthesis:** runs every `checks` entry at once and `after_merge` after
-    merging, for example code generation. Its changes are committed.
+    merging (prebuild and code generation; a step with `when_changed` only
+    when its paths or a lockfile changed). Its changes are committed.
 - **No tests:** a project whose rules forbid running tests (no `suite`, no
   `targeted.test`) gets instructions to match. Workers skip the full suite, the
   coder runs only typechecks, and test-based workflow steps are met by tracing
@@ -759,17 +794,14 @@ waits until `url` answers.
 - **Editing:** edit the file by hand whenever you like. Every command is a plain
   string run from its `dir`, so any stack works.
 
-Without a profile file, the scripts fall back to their original behaviour,
-which was built for a Node monorepo:
-- a root `npm ci`;
-- `packages/contracts`, and `apps/` with bun;
-- a per-worktree Postgres test database at `127.0.0.1:55432`, in the
-  `hive-postgres` container. A profile's `database` sets its own `host`,
-  `port`, `container`, `test_prefix`, `test_suffix` and grants SQL, and
-  `branch_pattern` names the run's branches (see `scripts/profile.py`).
-
-A repository with no lockfile at its root still installs and runs checks per
-package folder.
+No project's install, build or test commands, packages or folders are
+written into the scripts or prompts. Without a profile file, the scripts run
+what `profile.py detect` would draft for the repository. Only the test
+database keeps its old defaults there (`lib-db.sh`): a per-worktree Postgres
+database at `127.0.0.1:55432`, with that setup's grants. A profile's `database`
+sets its own `host`, `port`, `container`, `test_prefix`, `test_suffix` and
+grants SQL, and `branch_pattern` names the run's branches (see
+`scripts/profile.py`).
 
 ### Lane, parallel or waves, chosen automatically
 
@@ -1023,8 +1055,10 @@ Everyone else skips it.
 3. **Install:** with the plugin installed at user scope, `install-skill.py`
    runs `claude plugin marketplace update` and `claude plugin update`, and
    copies nothing. The projects in `installs.json` are then only used by the
-   self-test's Vitest run and for the `"legacy": true` flag, which means the
-   project gets no profile. It warns about a project that still has an old
+   self-test's Vitest run and for the `"legacy": true` flag: such a project,
+   which used to run without a profile, gets one written by `setup.sh` on its
+   next run (detected commands plus its old database defaults), shown to you
+   for approval. It warns about a project that still has an old
    copy in `.claude/skills/`, because that copy loads alongside the plugin.
    Without the plugin, it copies the skill into every listed project, skipping
    one where a session ran the skill in the last 15 minutes (`--force`

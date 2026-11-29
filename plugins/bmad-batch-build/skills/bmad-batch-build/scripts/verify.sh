@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Verify of an integration worktree: build + typecheck, the test suite, and
-# the apps/ typecheck and test suite and the infra/ typecheck, all at the same
-# time, limited to what the branch changed.
+# Verify of an integration worktree: the project profile's checks and its
+# full suite, all at the same time, limited to what the branch changed.
 #
-# usage: verify.sh <worktree> [--apps] [--infra] [--no-test] [--full] [--only <check>[,<check>]]
+# usage: verify.sh <worktree> [--no-test] [--full] [--only <check>[,<check>]]
+#
+# The checks are the profile's "checks", plus its suite as the check "suite"
+# unless a check already runs it, plus each of its other_packages' suites as
+# "<dir>-suite" the same way. A project without a profile gets the checks
+# detect would write (profile_eff), so no project's layout is written here.
 #
 # What runs: the checks whose dir has a code change since the merge base with
 # the base branch (affected.py select; the second block of output says which
 # and why). A change to docs, YAML or scripts only runs no check at all. A
-# path that can break any test (affected.py FORCE_FULL: packages/contracts,
-# migrations, test setup, vitest/tsconfig config, lockfiles, the profile)
-# runs everything, and so does --full. apps/ and infra/ are checked when they
-# changed, with or without --apps and --infra; those flags matter only when
-# there is no diff to read (no git or no commit), where everything runs as it
-# always did. --no-test skips the test suites (with a project profile, every
-# check whose name ends in "test"). --only runs just the named checks, the way
-# to re-run the one that failed after a fix.
+# path that can break any test (affected.py FORCE_FULL: migrations, test
+# setup, vitest/tsconfig config, lockfiles, the profile; and the profile's
+# hotspots.force_full) runs everything, and so does --full. With no diff to
+# read (no git or no commit), everything runs. --no-test skips every check
+# whose name ends in "test" or "suite". --only runs just the named checks,
+# the way to re-run the one that failed after a fix. --apps and --infra are
+# accepted for older prompts and ignored.
 #
 # A check that passed is not run twice on the same tree: its rc is kept under
 # <git dir>/bmad/verify/<HEAD^{tree}>/<check>.rc, with its command, and a later
@@ -44,11 +47,10 @@
 set -uo pipefail
 
 wt=$1; shift
-apps=0 infra=0 notest=0 full=0 only=""
+notest=0 full=0 only=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --apps) apps=1 ;;
-    --infra) infra=1 ;;
+    --apps|--infra) ;;
     --no-test) notest=1 ;;
     --full) full=1 ;;
     --only) only=${2:-}; shift ;;
@@ -65,7 +67,6 @@ cd "$wt" || exit 2
 wt=$(pwd)
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 py=$(command -v python || command -v python3)
-. "$here/lib-packages.sh"
 . "$here/lib-profile.sh"
 base=$(base_ref "$wt")
 
@@ -82,8 +83,6 @@ fi
 # Without Python every row runs.
 select_checks() {
   local rows=$1 flags=() line what name kind why
-  [ "$apps" = 1 ] && flags+=(--apps)
-  [ "$infra" = 1 ] && flags+=(--infra)
   [ "$notest" = 1 ] && flags+=(--no-test)
   [ "$full" = 1 ] && flags+=(--full)
   [ -n "$only" ] && flags+=(--only "$only")
@@ -99,7 +98,7 @@ select_checks() {
       skip) echo "  skip $name: $why" ;;
     esac
   done < <(printf '%s\n' "$rows" | "$py" "$here/affected.py" select "$wt" --base "$base" "${flags[@]}" \
-             --separate "${separate:-}" | tr -d '\r')
+             --separate "$separate" | tr -d '\r')
   [ -n "$cache" ] && echo "cache: tree ${tree:0:12}" || echo "cache: off (uncommitted changes, or no commit)"
   # The database, before any suite needs it.
   if awk -F'\t' '$2=="test" {f=1} END {exit !f}' "$v/.selected"; then
@@ -140,31 +139,24 @@ run_check() {
 # The pipeline's ratchets, one "<name>	<dir>	<cmd>" line each.
 ratchets=""
 [ -n "$py" ] && ratchets=$("$py" "$here/ci-ratchets.py" "$wt" 2>/dev/null | tr -d '\r')
-# ratchet_rows <dir filter>: the ratchets as selection rows.
+# ratchet_rows: the ratchets as selection rows.
 ratchet_rows() {
-  local want=$1 name d cmd
-  while IFS=$'	' read -r name d cmd; do
-    [ -n "$cmd" ] || continue
-    case $want in
-      root) [[ $d == apps* || $d == infra* ]] && continue ;;
-      apps) [[ $d == apps* ]] || continue ;;
-      infra) [[ $d == infra* ]] || continue ;;
-    esac
-    printf '%s\t%s\tratchet\n' "$name" "$d"
+  local name d cmd
+  while IFS=$'\t' read -r name d cmd; do
+    [ -n "$cmd" ] && printf '%s\t%s\tratchet\n' "$name" "$d"
   done <<< "$ratchets"
 }
-# run_ratchets <dir filter: root|apps|infra|all>: runs the selected ratchets
-# one after another (they are heavy and share the install).
+# run_ratchets: runs the selected ratchets one after another (they are heavy
+# and share the install).
 run_ratchets() {
   local name d cmd
-  while IFS=$'	' read -r name d _; do
+  while IFS=$'\t' read -r name d _; do
     [ -n "$name" ] && want "$name" || continue
     cmd=$(printf '%s\n' "$ratchets" | awk -F'\t' -v n="$name" '$1==n {sub(/^[^\t]*\t[^\t]*\t/, ""); print; exit}')
     run_check "$name" "$d" "$cmd"
-  done < <(ratchet_rows "$1")
+  done < <(ratchet_rows)
 }
-any_wanted() { local r; while IFS=$'\t' read -r r _; do [ -n "$r" ] && want "$r" && return 0; done <<< "$1"; return 1; }
-has_ratchet() { echo "$ratchets" | awk -F'	' -v w="$1" '$2 ~ "^"w {f=1} END {exit !f}'; }
+has_ratchet() { printf '%s\n' "$ratchets" | awk -F'\t' -v w="$1" '$2 == w {f=1} END {exit !f}'; }
 
 # finish: print the folder and the rc lines, and exit 1 when any is not 0.
 finish() {
@@ -185,107 +177,50 @@ finish() {
   exit 0
 }
 
-# The project profile's checks, all at once, when the project has a profile,
-# and its full suite as the check "suite" unless a check already runs it (one
-# in the suite's dir with the same command or a name ending in "test"): with
+# The project profile's checks (or the detected ones), all at once, and its
+# full suite as the check "suite" unless a check already runs it (one in the
+# suite's dir with the same command or a name ending in "test"): with
 # "checks" listed, the suite never ran, and synthesis is where it runs once.
-# --apps and --infra don't apply.
-if profile_get "$wt" base > /dev/null; then
-  checks=$(profile_get "$wt" checks)
-  suite=$(profile_get "$wt" suite | awk -F'\t' '{a[$1]=$2} END {if (a["cmd"] != "") print "suite\t" a["dir"] "\t" a["cmd"]}')
-  # ENVIRON, not -v: awk -v would turn a backslash in the command into an escape.
-  if [ -n "$suite" ] && ! printf '%s\n' "$checks" | SD=$(cut -f2 <<< "$suite") SC=$(cut -f3- <<< "$suite") \
-       awk -F'\t' '$2 == ENVIRON["SD"] && ($3 == ENVIRON["SC"] || $1 ~ /test$/) {f=1} END {exit !f}'; then
-    checks=$(printf '%s\n%s\n' "$checks" "$suite" | sed '/^$/d')
-  fi
-  [ -n "$checks" ] || { echo "no checks: the project profile lists none"; exit 0; }
-  rows=$(printf '%s\n' "$checks" | awk -F'\t' 'NF {print $1 "\t" $2 "\t" (($1 ~ /test$/ || $1 == "suite") ? "test" : "check")}')
-  # The pipeline's ratchets, unless the profile already carries a capped check.
-  capped=0; echo "$checks" | grep -q -- '--max-' && capped=1
-  [ "$capped" = 1 ] || rows+=$'\n'$(ratchet_rows all)
-  separate="" select_checks "$rows"
-  while IFS=$'\t' read -r name d cmd; do
-    [ -n "$cmd" ] && want "$name" || continue
-    run_check "$name" "$d" "$cmd" &
-  done <<< "$checks"
-  wait
-  [ "$capped" = 1 ] || run_ratchets all
-  finish "no checks selected"
+# Each of its other_packages' suites joins the same way, as "<dir>-suite",
+# and a change under one of those folders selects only its own checks.
+# A lint check in a dir whose pipeline lint has a cap (a ratchet) gives way
+# to the ratchet, which runs the same lint with the cap.
+[ -n "$PROFILE_PY" ] || { echo "verify: no Python 3 to read the project profile with" >&2; exit 2; }
+checks=$(profile_eff "$wt" checks)
+# has_check <dir> <cmd>: a check in <dir> already runs <cmd> or is a test.
+has_check() {
+  printf '%s\n' "$checks" | SD=$1 SC=$2 awk -F'\t' '$2 == ENVIRON["SD"] && ($3 == ENVIRON["SC"] || $1 ~ /test$/) {f=1} END {exit !f}'
+}
+# ENVIRON, not -v: awk -v would turn a backslash in the command into an escape.
+suites=$(profile_eff "$wt" suite | awk -F'\t' '{a[$1]=$2} END {if (a["cmd"] != "") print "suite\t" a["dir"] "\t" a["cmd"]}')
+# The other packages' folders are separate: a change there selects their own
+# checks, not the ones in "." (whose suite does not reach them).
+separate=""
+while IFS=$'\t' read -r d _ _ sc; do
+  [ -n "$d" ] || continue
+  separate+="${separate:+,}$d"
+  [ "$sc" != - ] && suites+=$'\n'"$(echo "$d" | tr '/' '-')-suite"$'\t'"$d"$'\t'"$sc"
+done <<< "$(profile_eff "$wt" other_packages)"
+while IFS=$'\t' read -r name d cmd; do
+  [ -n "$cmd" ] && ! has_check "${d:-.}" "$cmd" && checks=$(printf '%s\n%s\n' "$checks" "$name"$'\t'"$d"$'\t'"$cmd")
+done <<< "$suites"
+checks=$(printf '%s\n' "$checks" | sed '/^$/d')
+# The pipeline's ratchets, unless the profile already carries a capped check.
+capped=0; echo "$checks" | grep -q -- '--max-' && capped=1
+if [ "$capped" = 0 ] && [ -n "$ratchets" ]; then
+  checks=$(printf '%s\n' "$checks" | while IFS=$'\t' read -r name d cmd; do
+    [[ $name == *lint ]] && has_ratchet "${d:-.}" && continue
+    printf '%s\t%s\t%s\n' "$name" "$d" "$cmd"
+  done)
 fi
-
-# No package.json at the root (packages in app/ and the like): run, in every
-# package folder, each of build, typecheck, lint and test that it defines.
-if [ ! -f package.json ]; then
-  rows=""
-  for d in $(package_dirs "$wt"); do
-    tag=$(echo "$d" | tr '/' '-')
-    for s in build typecheck lint test; do
-      has_script "$d" "$s" || continue
-      rows+="$tag-$s"$'\t'"$d"$'\t'$([ "$s" = test ] && echo test || echo check)$'\n'
-    done
-  done
-  rows+=$(ratchet_rows all)
-  separate="" select_checks "$rows"
-  for d in $(package_dirs "$wt"); do
-    pm=$(pm_of "$d"); tag=$(echo "$d" | tr '/' '-')
-    for s in build typecheck lint test; do
-      want "$tag-$s" || continue
-      run_check "$tag-$s" "$d" "$(run_cmd "$pm" "$s")" &
-    done
-  done
-  wait
-  run_ratchets all
-  finish "no checks: no package folder defines build, typecheck, lint or test, or none was selected"
-fi
-
-# A root package.json (hive-factory): the root build, typecheck and suite, and
-# apps/ and infra/ beside them. The root checks cover everything but apps/ and
-# infra/, which have their own.
-rows="build-typecheck"$'\t.\tcheck\n'"test"$'\t.\ttest\n'
-rows+=$(ratchet_rows root)$'\n'
-if [ -f apps/package.json ]; then
-  rows+="apps"$'\tapps\tcheck\n'
-  has_ratchet apps || ! has_script apps lint || rows+="apps-lint"$'\tapps\tcheck\n'
-  rows+="apps-test"$'\tapps\ttest\n'
-  rows+=$(ratchet_rows apps)$'\n'
-fi
-if [ -f infra/package.json ]; then
-  rows+="infra"$'\tinfra\tcheck\n'
-  rows+=$(ratchet_rows infra)$'\n'
-fi
-separate="apps,infra" select_checks "$rows"
-
-# The root ratchets need the build (type-aware lint reads the built packages):
-# when the build-typecheck check doesn't run here, the build runs first anyway.
-if want build-typecheck || any_wanted "$(ratchet_rows root)"; then
-  (ran=0
-   want build-typecheck && run_check build-typecheck . "npm run build && npm run typecheck"
-   if [ "$ran" = 0 ] && any_wanted "$(ratchet_rows root)"; then npm run build > "$v/build.log" 2>&1; fi
-   run_ratchets root) &
-fi
-want test && run_check test . "npm test" &
-if want apps || want apps-lint || want apps-test || any_wanted "$(ratchet_rows apps)"; then
-  # bun, never npm, inside apps/. The root npm test never reaches apps/, so
-  # its own suite runs here (apps-test.rc), after its typecheck to keep the
-  # peak load down; --no-test skips it like the root suite.
-  # A worktree has no apps/node_modules until someone installs it there
-  # (sonar-zero-5: the typecheck failed on it, rc 2); install from the lockfile
-  # first. Lint runs with the pipeline's cap when it has one.
-  ({
-    if [ ! -d apps/node_modules ]; then
-      (cd apps && bun install --frozen-lockfile) > "$v/apps-install.log" 2>&1 || { echo $? > "$v/apps-install.rc"; exit; }
-    fi
-    want apps && run_check apps apps "bun run typecheck"
-    if has_ratchet apps; then run_ratchets apps
-    elif want apps-lint; then run_check apps-lint apps "bun run lint"; fi
-    # Its own test script when it has one: bun test is bun's own runner and
-    # ignores a vitest.config (threat-intel's "test": "vitest run --coverage"; ti-port).
-    apps_test="bun test"; has_script apps test && apps_test="bun run test"
-    want apps-test && run_check apps-test apps "$apps_test"; }) &
-fi
-if want infra || any_wanted "$(ratchet_rows infra)"; then
-  (want infra && run_check infra infra "npm ci --no-audit --no-fund --loglevel=error && npm run typecheck"
-    run_ratchets infra) &
-fi
+[ -n "$checks" ] || { echo "no checks: the project profile lists none"; exit 0; }
+rows=$(printf '%s\n' "$checks" | awk -F'\t' 'NF {print $1 "\t" $2 "\t" (($1 ~ /(test|suite)$/) ? "test" : "check")}')
+[ "$capped" = 1 ] || rows+=$'\n'$(ratchet_rows)
+select_checks "$rows"
+while IFS=$'\t' read -r name d cmd; do
+  [ -n "$cmd" ] && want "$name" || continue
+  run_check "$name" "$d" "$cmd" &
+done <<< "$checks"
 wait
+[ "$capped" = 1 ] || run_ratchets
 finish "no checks selected"

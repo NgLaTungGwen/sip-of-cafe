@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create an isolated worktree that can run BMAD skills.
 #
-# usage: prepare-worktree.sh <main-root> <name> <branch> [--apps] [--no-install] [--base <rev>]
+# usage: prepare-worktree.sh <main-root> <name> <branch> [--no-install] [--base <rev>]
 #                            [--agents <prefix>] [--db-template <template>]
 #                            [--intake <intake.md> --unit <id> [--iface <file>]]
 #
@@ -39,10 +39,13 @@ root=${root//\\//}
 shift 3
 . "$(dirname "${BASH_SOURCE[0]}")/lib-profile.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib-db.sh"
-apps=0 install=1 base=$(base_ref "$root") agents="" db_template="" intake="" unit="" iface=""
+# Every command the worker gets comes from the profile (or the detected one):
+# without a Python to read it, the facts would say the project runs no tests.
+[ -n "$PROFILE_PY" ] || { echo "prepare-worktree: no Python 3 to read the project profile with" >&2; exit 2; }
+install=1 base=$(base_ref "$root") agents="" db_template="" intake="" unit="" iface=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --apps) apps=1 ;;
+    --apps) ;;  # accepted for older prompts: the profile installs every package folder
     --no-install) install=0 ;;
     --base) base=$2; shift ;;
     --agents) agents=$2; shift ;;
@@ -233,62 +236,56 @@ fi
 # agent too, this keeps it fresh for a long run.
 [ "$agents" = general-purpose ] && "$PROFILE_PY" "$scripts/guard.py" mark-fallback "$root" > /dev/null
 
-# The implementer's targeted checks run where the project keeps them: api/ in a
-# monorepo like hive-factory, the root in a single-package repo like HealthPro.
-# Naming api/ in a repo without one sent implementers to a missing directory.
-checks="$wt"
-[ -d "$wt/api" ] && checks="$wt/api"
-suite_dir="$wt" suite_cmd="npm test"
-t_test="npx vitest run <files> --reporter=dot" t_tc="npm run typecheck"
-# No root package.json (packages in app/ and the like): the first package folder.
-if [ ! -d "$wt/api" ] && [ ! -f "$wt/package.json" ]; then
-  . "$(dirname "${BASH_SOURCE[0]}")/lib-packages.sh"
-  first=$(package_dirs "$wt" | head -1)
-  [ -n "$first" ] && checks="$wt/$first"
-fi
-# The project profile's commands, when it has them.
-profiled=""
-if profile_get "$root" suite > /dev/null || profile_get "$root" targeted > /dev/null; then profiled=1; fi
-if profile_get "$root" base > /dev/null && ! profile_get "$root" suite > /dev/null; then
-  suite_cmd=""
-elif s=$(profile_get "$root" suite); then
+# The commands come from the project profile, or with none from the profile
+# detect would draft (profile_eff): the targeted checks run in its targeted
+# dir, the full suite in its suite dir. No layout is assumed here (naming a
+# folder a repository lacks sent implementers to a missing directory).
+checks="$wt" suite_dir="$wt" suite_cmd="" t_test="" t_tc=""
+if s=$(profile_eff "$wt" suite); then
   d=$(printf '%s\n' "$s" | awk -F'\t' '$1=="dir"{print $2}'); c=$(printf '%s\n' "$s" | awk -F'\t' '$1=="cmd"{print $2}')
-  [ -n "$c" ] && suite_dir="$wt/$d" suite_cmd="$c"
+  [ -n "$c" ] && suite_cmd="$c" && case ${d:-.} in .) ;; *) suite_dir="$wt/$d" ;; esac
 fi
-if s=$(profile_get "$root" targeted); then
+if s=$(profile_eff "$wt" targeted); then
   d=$(printf '%s\n' "$s" | awk -F'\t' '$1=="dir"{print $2}')
-  checks="$wt/${d:-.}"
+  case ${d:-.} in .) ;; *) checks="$wt/$d" ;; esac
   t_test=$(printf '%s\n' "$s" | awk -F'\t' '$1=="test"{print $2}')
   t_tc=$(printf '%s\n' "$s" | awk -F'\t' '$1=="typecheck"{print $2}')
 fi
+# The project's hotspots (profile.py hotspots: the profile's, else detected),
+# named in the suite and review-sizing facts.
+hot() { "$PROFILE_PY" "$scripts/profile.py" hotspots "$wt" "$1" 2>/dev/null | tr -d '\r' | paste -sd, - | sed 's/,/, /g'; }
+force_list=$(hot force_full) owned_list=$(hot single_owner)
+force_list=${force_list:-none listed} owned_list=${owned_list:-none listed}
 # These go into TOML basic strings below, where a bare " or \ breaks the file
 # (a suite of GOOGLE_CREDENTIALS="$(cat '...')" halted render_skill.py), so
 # they are escaped once here; nothing outside the TOML uses them.
 toml_esc() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
 suite_cmd=$(toml_esc "$suite_cmd") suite_dir=$(toml_esc "$suite_dir") checks=$(toml_esc "$checks")
 t_test=$(toml_esc "$t_test") t_tc=$(toml_esc "$t_tc")
+force_list=$(toml_esc "$force_list") owned_list=$(toml_esc "$owned_list")
 # The suite part of the testing fact, or what to do when there is no suite.
 # A unit runs only the tests its change affects (affected-tests.sh, from the
 # commit the worktree starts at); the full suite runs once, in synthesis,
 # unless the unit touches a path that can break any test.
 affected="$scripts/affected-tests.sh" start=$(git -C "$wt" rev-parse HEAD)
-# A bun apps/ that declares vitest (threat-intel) runs it through bunx and its
-# test script: bun test is bun's own runner and ignores vitest.config (no jsdom,
-# no coverage thresholds; ti-port, 5 workers).
-# The suite is its own test script whenever it has one, as verify.sh runs it.
-# affected.py runner_of makes the same choice for the affected run.
-. "$(dirname "${BASH_SOURCE[0]}")/lib-packages.sh"
-apps_test="bun test <files>" apps_suite="bun test"
-has_script "$wt/apps" test && apps_test="bun run test <files>" apps_suite="bun run test"
-if [ -f "$wt/apps/package.json" ] && grep -q '"vitest"' "$wt/apps/package.json"; then
-  apps_test="bunx vitest run <files>" apps_suite="bun run test"
-fi
-apps_full=""
-if [ -z "$profiled" ] && [ -f "$wt/apps/package.json" ] && { [ -f "$wt/apps/bun.lock" ] || [ -f "$wt/apps/bun.lockb" ]; }; then
-  apps_full=" and \`cd $wt/apps && $apps_suite\`"
-fi
+# The profile's other_packages: package folders the main suite does not reach
+# (a separate app with its own lockfile and package manager). Their files are
+# checked with their own commands, never the root's, and their suites run with
+# the full suite (affected.py full_suite makes the same choice).
+others_full="" others_clause=""
+while IFS=$'\t' read -r od otest otc osuite; do
+  [ -n "$od" ] || continue
+  od=$(toml_esc "$od") otest=$(toml_esc "$otest") otc=$(toml_esc "$otc") osuite=$(toml_esc "$osuite")
+  [ "$osuite" != - ] && others_full+=" and \`cd $wt/$od && $osuite\`"
+  tc_cmd=""; [ "$otc" != - ] && tc_cmd="\`bash $heavy 'cd $wt/$od && $otc'\`"
+  if [ "$otest" != - ] && [ -n "$suite_cmd$t_test" ]; then
+    others_clause+=" Files under $od/ are checked inside $od/ with its own commands, never the root's: test files with \`cd $wt/$od && $otest\`${tc_cmd:+, and the typecheck through the queue with $tc_cmd}."
+  elif [ -n "$tc_cmd" ]; then
+    others_clause+=" Files under $od/ get their typecheck inside $od/ with its own commands, never the root's: $tc_cmd."
+  fi
+done <<< "$(profile_eff "$wt" other_packages)"
 if [ -n "$suite_cmd" ]; then
-  suite_fact="The spec's Verification section lists the targeted test files, the typecheck of each touched workspace, and the affected tests exactly once; the affected tests are the only check you run. They are the tests this unit's change reaches, not the full suite: synthesis runs the full suite once, for the whole run. Run them off the critical path: as soon as the implementation subagent returns, start \`bash $bg run $wt suite \\\"bash $heavy 'bash $affected $wt $start'\\\"\` as a Bash call with run_in_background: true, and launch the review straight away. It runs \`vitest run --changed $start\` in each touched vitest workspace, in a bun workspace the changed test files and those beside the changed sources, and prints what it chose and why. When the unit touches a path that can break any test (packages/contracts, migrations, test setup, vitest or tsconfig config, a package.json or lockfile, the project profile), it runs the full suite instead (\`cd $suite_dir && $suite_cmd\`$apps_full); do not start the full suite by hand. Before review triage, run \`bash $bg wait $wt suite\` (again while it prints still running) and triage a failure like any other review finding. After a failure, send the fix to a new implementation subagent, which re-runs only the failing files."
+  suite_fact="The spec's Verification section lists the targeted test files, the typecheck of each touched workspace, and the affected tests exactly once; the affected tests are the only check you run. They are the tests this unit's change reaches, not the full suite: synthesis runs the full suite once, for the whole run. Run them off the critical path: as soon as the implementation subagent returns, start \`bash $bg run $wt suite \\\"bash $heavy 'bash $affected $wt $start'\\\"\` as a Bash call with run_in_background: true, and launch the review straight away. It runs \`vitest run --changed $start\` in each touched vitest workspace, in a bun workspace the changed test files and those beside the changed sources, and prints what it chose and why. When the unit touches a path that can break any test (this project's hotspots: $force_list; in any project also migrations, test setup, vitest or tsconfig config, a package.json or lockfile, the project profile), it runs the full suite instead (\`cd $suite_dir && $suite_cmd\`$others_full); do not start the full suite by hand. Before review triage, run \`bash $bg wait $wt suite\` (again while it prints still running) and triage a failure like any other review finding. After a failure, send the fix to a new implementation subagent, which re-runs only the failing files."
 else
   suite_fact="This project has no full test suite to run (its project profile lists none, for example because AGENTS.md forbids running tests): skip the full-suite step. A workflow step that asks for a passing test per row, such as the Matrix Test Audit, is met by tracing each row to the code that satisfies it, and the spec says so."
 fi
@@ -303,21 +300,6 @@ else
   t_run=${t_test:-"the project test command, limited to those files"}
   t_clause="Run the test files you added or changed, with a compact reporter (\`cd $checks && $t_run\`), and"
 fi
-# An apps/ package on bun (hive-factory) is checked inside apps/ with bun: the
-# api/root commands above sent apps units to api/ and npx vitest
-# (sonar-zero-4, intake-toolchain-ux). Added to them, since a unit can touch both.
-apps_clause=""
-# A project profile's commands already say where and how apps/ is checked;
-# the clause would contradict them.
-if [ -z "$profiled" ] && [ -f "$wt/apps/package.json" ] && { [ -f "$wt/apps/bun.lock" ] || [ -f "$wt/apps/bun.lockb" ]; }; then
-  if [ -z "$suite_cmd" ] && [ -z "$t_test" ]; then
-    apps_clause=" Files under apps/ get their typecheck inside apps/ with bun, never npm: \`bash $heavy 'cd $wt/apps && bun run typecheck'\`."
-  else
-    apps_clause=" Files under apps/ are checked inside apps/ with bun, never npm or npx: test files with \`cd $wt/apps && $apps_test\`, and the typecheck through the queue with \`bash $heavy 'cd $wt/apps && bun run typecheck'\`."
-  fi
-fi
-# The root suite never reaches apps/ (sonar-zero-5 units 6 and 7 ran it by
-# hand): the affected run covers apps/ changes itself, so there is no second job.
 [ -n "$t_test" ] || t_test="the project's test command, limited to those files"
 [ -n "$t_tc" ] || t_tc="the project's typecheck or build check"
 
@@ -354,7 +336,7 @@ Launch a subagent with no prior conversation context, using the \`${impl_type}\`
 >
 > Read {spec_file} fully and implement it. The spec is the sole source of truth. Load every file listed in its frontmatter \`context:\` before you start.
 >
-> You own the targeted checks; the parent does not repeat them. $t_clause the typecheck of each workspace you touched through the machine-wide queue (\`bash $heavy 'cd $checks && $t_tc'\`).$apps_clause Run them again after every review fix you are sent. Report each result. Leave whole test suites to the parent: it runs the tests your change affects once you return.
+> You own the targeted checks; the parent does not repeat them. $t_clause the typecheck of each workspace you touched through the machine-wide queue (\`bash $heavy 'cd $checks && $t_tc'\`).$others_clause Run them again after every review fix you are sent. Report each result. Leave whole test suites to the parent: it runs the tests your change affects once you return.
 >
 > Use only these copies of the skill's scripts: \`$heavy\`, \`$bg\` and, to read coverage, \`python $lcov <lcov file> <path part>\`. If you lose these paths, for example after a compaction, read them back with \`$paths_lookup\` (the one file outside $wt you may read); never search the disk for another copy. Never call TaskStop or Monitor; you cannot use them. Write logs and scratch files only inside $wt (under _bmad-output/). Do not commit: the parent commits your work.
 >
@@ -369,7 +351,7 @@ Launch a subagent with no prior conversation context, using the \`${impl_type}\`
 [[workflow.review_layers]]
 id = "blind-hunter"
 name = "Blind Hunter"
-when = "your worker prompt has a \`Risk:\` line and it says \`Risk: med\` or \`Risk: high\` (with \`Risk: low\`, skip this layer whatever the size). With no Risk line, the 0.16.0 size rule: the unit is not small and low-risk. It is small and low-risk only when all three hold: your worker prompt says \`Size: S\`; the diff has fewer than 400 changed lines (insertions plus deletions, from \`git -C $wt diff --shortstat <baseline_revision>\`); and it touches no contract, migration or auth code (no changed path in a contracts package or a migrations folder, none with auth, session, permission or role in its path, and no change to an interface the intent agreed on). With no Size line, run it."
+when = "your worker prompt has a \`Risk:\` line and it says \`Risk: med\` or \`Risk: high\` (with \`Risk: low\`, skip this layer whatever the size). With no Risk line, the 0.16.0 size rule: the unit is not small and low-risk. It is small and low-risk only when all three hold: your worker prompt says \`Size: S\`; the diff has fewer than 400 changed lines (insertions plus deletions, from \`git -C $wt diff --shortstat <baseline_revision>\`); and it touches no contract, migration or auth code (no changed path in this project's single-owner hotspots ($owned_list) or a migrations folder, none with auth, session, permission or role in its path, and no change to an interface the intent agreed on). With no Size line, run it."
 instruction = """
 Launch a context-free subagent with \`model: sonnet\` (the review-sizing fact replaces step-04's same-model rule for this layer), with this prompt:
 
@@ -411,6 +393,6 @@ fi
 
 # Without --no-install the install runs here, in the foreground, through the
 # same bg.sh entry a worker uses, so `bg.sh wait <wt> install` works either way.
-bash "$bg" run "$wt" install "bash '$scripts/install-deps.sh' '$wt'$([ "$apps" = 1 ] && echo " --apps")" >&2
+bash "$bg" run "$wt" install "bash '$scripts/install-deps.sh' '$wt'" >&2
 
 echo "$wt"

@@ -1,7 +1,9 @@
 # Sourced by the scripts that build, test and install: reads the project
 # profile (profile.py). profile_get <root or worktree> <key> prints the value
-# and returns 0, or returns 1 when there is no profile or no such key, in which
-# case the script keeps its original behaviour.
+# and returns 0, or returns 1 when there is no profile or no such key.
+# profile_eff does the same, but reads a project without a profile as the
+# profile detect would draft for it, so install, merge, test and verify run
+# the same generic commands with or without one.
 # The first Python 3 that runs: python3 can be the Windows Store stub, and
 # python can be missing (macOS) or Python 2. A stub ahead of a real Python made
 # every profile read fail, and the project's profile was ignored.
@@ -15,6 +17,13 @@ profile_get() {
   local out
   out=$("$PROFILE_PY" "$(dirname "${BASH_SOURCE[0]}")/profile.py" get "$1" "$2" 2>/dev/null) || return 1
   # Python on Windows ends lines with \r\n.
+  printf '%s\n' "$out" | tr -d '\r'
+}
+
+profile_eff() {
+  [ -n "$PROFILE_PY" ] || return 1
+  local out
+  out=$("$PROFILE_PY" "$(dirname "${BASH_SOURCE[0]}")/profile.py" get "$1" "$2" --detect 2>/dev/null) || return 1
   printf '%s\n' "$out" | tr -d '\r'
 }
 

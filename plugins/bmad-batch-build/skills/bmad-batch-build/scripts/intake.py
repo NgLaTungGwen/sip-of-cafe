@@ -1,6 +1,6 @@
 """The run's intake: one file that pins what the run builds, before any worktree.
 
-usage: python intake.py new <runs> <slug> --prompt-file <f>
+usage: python intake.py new <runs> <slug> --prompt-file <f> [--root <root>]
        python intake.py check <intake>
        python intake.py asked <intake> --count <n>
        python intake.py defaults <intake> --question "<header>" --took "<option>"
@@ -67,6 +67,7 @@ Writes INTAKE markers into the run file, which metrics read:
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -108,7 +109,7 @@ TEMPLATE = """# Intake: {slug}
 - U1 <title> | size <S/M/L/XL> | risk <low/med/high> | depends on: - | touches: <files> | ACs: <AC ids> | items: <n>
 
 ## Coupling map
-<which units are independent, which must be sequential, and why>
+<which units are independent, which must be sequential, and why{hotspots}>
 
 ## Architecture (C4)
 <Mermaid C4 diagrams of what this run changes, each in its own mermaid code block: a C4Context (the system, its users and the external systems it talks to) and a C4Container (its apps, services and stores, saying in each description what this run changes there)>
@@ -392,6 +393,19 @@ def missing(text, intake):
 
 # ---------------------------------------------------------------- commands
 
+def hotspot_text(root):
+    """The project's single-owner hotspots (profile.py hotspots), as the
+    clause the Coupling map placeholder carries, or "" without --root."""
+    if not root:
+        return ""
+    spec = importlib.util.spec_from_file_location("bmad_profile", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                               "profile.py"))
+    prof = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prof)
+    owned = prof.hotspots(prof.load(root), root)["single_owner"]
+    return "; one unit owns all changes to each single-owner hotspot: " + (", ".join(owned) if owned else "none in this repository")
+
+
 def cmd_new(a):
     os.makedirs(a.runs, exist_ok=True)
     path = os.path.join(a.runs, f"{a.slug}-intake.md")
@@ -400,7 +414,7 @@ def cmd_new(a):
         return 1
     with open(a.prompt_file, encoding="utf-8", newline="") as fh:
         prompt = fh.read().replace("\r\n", "\n").rstrip("\n")
-    write(path, TEMPLATE.format(slug=a.slug, prompt=prompt))
+    write(path, TEMPLATE.format(slug=a.slug, prompt=prompt, hotspots=hotspot_text(a.root)))
     append_line(run_file(path), f"INTAKE start {now()}")
     print(os.path.normpath(path))
     return 0
@@ -663,6 +677,7 @@ def parser():
     s.add_argument("runs")
     s.add_argument("slug")
     s.add_argument("--prompt-file", required=True)
+    s.add_argument("--root", help="the main checkout: its single-owner hotspots go into the template")
     s.set_defaults(fn=cmd_new)
     for name, fn in (("check", cmd_check), ("freeze", cmd_freeze), ("verify", cmd_verify),
                      ("scenarios", cmd_scenarios), ("scenarios-set", cmd_scenarios_set)):

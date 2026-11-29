@@ -51,14 +51,16 @@ class Layouts(unittest.TestCase):
         calls = open(self.calls, encoding="utf-8").read().splitlines() if os.path.exists(self.calls) else []
         return r, calls
 
-    def test_root_lockfile_installs_once_at_the_root(self):
-        # hive-factory and HealthPro: the original behaviour, unchanged.
+    def test_without_a_profile_install_runs_the_steps_detect_would_draft(self):
+        # No layout of its own: every folder with a lockfile, as detect drafts them.
         write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
         write(os.path.join(self.repo, "package-lock.json"), "{}")
         write(os.path.join(self.repo, "app", "package-lock.json"), "{}")
-        r, calls = self.run_script("install-deps.sh", self.repo)
+        r, calls = self.run_script("install-deps.sh", self.repo, "--apps")  # --apps: accepted, ignored
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual([c.split(" @ ")[0] for c in calls], ["npm ci --no-audit --no-fund --loglevel=error"])
+        got = [(c.split(" @ ")[0], os.path.basename(c.split(" @ ")[1])) for c in calls]
+        self.assertEqual(got, [("npm ci --no-audit --no-fund --loglevel=error", "repo"),
+                               ("npm ci --no-audit --no-fund --loglevel=error", "app")])
 
     def test_packages_without_a_root_lockfile_install_where_their_lockfiles_are(self):
         # ioc: packages in app/, no lockfile at the root; plus a bun package.
@@ -216,39 +218,42 @@ class Profile(Layouts):
         self.assertIn("runs no tests", doc["implementation_handoff"])
         self.assertIn("launch a new `haiku-implementer`", facts)
 
-    def test_verify_apps_runs_the_apps_test_suite_unless_no_test(self):
-        # hive-factory: root npm test never reaches apps/, PR Validation runs its bun test.
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
+    def separate_app(self, apps_scripts='"typecheck": "tsc", "test": "bun test"'):
+        """A root package beside apps/, a bun app the root's suite never reaches."""
+        write(os.path.join(self.repo, "package.json"),
+              '{"name": "x", "scripts": {"build": "b", "typecheck": "t", "test": "x"}}')
         write(os.path.join(self.repo, "package-lock.json"), "{}")
-        write(os.path.join(self.repo, "apps", "package.json"), '{"name": "web"}')
+        write(os.path.join(self.repo, "apps", "package.json"), '{"name": "web", "scripts": {%s}}' % apps_scripts)
         write(os.path.join(self.repo, "apps", "bun.lock"), "")
-        os.makedirs(os.path.join(self.repo, "apps", "node_modules"))
+
+    def test_verify_runs_a_separate_packages_checks_with_its_own_manager_unless_no_test(self):
+        # PR Validation runs the separate app's own suite; the root suite never reaches it.
+        self.separate_app()
         r, calls = self.run_script("verify.sh", self.repo, "--apps")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        apps = [c.split(" @ ")[0] for c in calls if c.replace("\\", "/").endswith("/apps")]
-        self.assertEqual(apps, ["bun run typecheck", "bun test"])
+        apps = sorted(c.split(" @ ")[0] for c in calls if c.replace("\\", "/").endswith("/apps"))
+        self.assertEqual(apps, ["bun run test", "bun run typecheck"])
         self.assertIn("apps-test.rc:0", r.stdout)
-        self.assertIn("apps.rc:0", r.stdout)
+        self.assertIn("apps-typecheck.rc:0", r.stdout)
         os.remove(self.calls)
-        r, calls = self.run_script("verify.sh", self.repo, "--apps", "--no-test")
+        r, calls = self.run_script("verify.sh", self.repo, "--no-test")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual([c.split(" @ ")[0] for c in calls if c.startswith("bun ")], ["bun run typecheck"])
         self.assertNotIn("apps-test.rc", r.stdout)
 
-    def test_verify_apps_runs_the_apps_test_script_when_it_has_one(self):
-        # ti-port: threat-intel's apps/ tests are "vitest run --coverage", and
-        # bun test is bun's own runner, which ignores vitest.config.
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
-        write(os.path.join(self.repo, "package-lock.json"), "{}")
-        write(os.path.join(self.repo, "apps", "package.json"),
-              '{"name": "web", "scripts": {"test": "vitest run --coverage"}}')
-        write(os.path.join(self.repo, "apps", "bun.lock"), "")
-        os.makedirs(os.path.join(self.repo, "apps", "node_modules"))
-        r, calls = self.run_script("verify.sh", self.repo, "--apps")
+    def test_verify_adds_a_separate_packages_suite_when_no_check_runs_it(self):
+        self.separate_app()
+        self.profile("detect", self.repo, "--write")
+        path = os.path.join(self.repo, ".claude", "bmad-batch-project.json")
+        with open(path, encoding="utf-8") as fh:
+            prof = json.load(fh)
+        prof["checks"] = [c for c in prof["checks"] if c["name"] != "apps-test"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(prof, fh)
+        r, calls = self.run_script("verify.sh", self.repo)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        apps = [c.split(" @ ")[0] for c in calls if c.replace("\\", "/").endswith("/apps")]
-        self.assertEqual(apps, ["bun run typecheck", "bun run test"])
-        self.assertIn("apps-test.rc:0", r.stdout)
+        self.assertIn("apps-suite.rc:0", r.stdout)
+        self.assertEqual([c.split(" @ ")[0] for c in calls].count("bun run test"), 1)
 
     def fail_on(self, word):
         # The fake npm and bun exit 2 when their arguments contain <word>.
@@ -260,34 +265,22 @@ class Profile(Layouts):
     def test_verify_exits_1_when_a_check_fails(self):
         # sonar-zero-5: apps.rc:2, yet bg.sh wait printed "verify: ok", because
         # verify.sh always exited 0.
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
-        write(os.path.join(self.repo, "package-lock.json"), "{}")
-        write(os.path.join(self.repo, "apps", "package.json"), '{"name": "web"}')
-        os.makedirs(os.path.join(self.repo, "apps", "node_modules"))
+        self.separate_app()
         self.fail_on("typecheck")
-        r, _ = self.run_script("verify.sh", self.repo, "--apps", "--no-test")
+        r, _ = self.run_script("verify.sh", self.repo, "--no-test")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("apps.rc:2", r.stdout)
+        self.assertIn("apps-typecheck.rc:2", r.stdout)
         self.fail_on("nothing-matches")
-        r, _ = self.run_script("verify.sh", self.repo, "--apps", "--no-test")
+        r, _ = self.run_script("verify.sh", self.repo, "--no-test")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_verify_apps_installs_apps_first_when_it_has_no_node_modules(self):
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
-        write(os.path.join(self.repo, "apps", "package.json"), '{"name": "web", "scripts": {"lint": "eslint ."}}')
-        write(os.path.join(self.repo, "apps", "bun.lock"), "")
-        r, calls = self.run_script("verify.sh", self.repo, "--apps", "--no-test")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        apps = [c.split(" @ ")[0] for c in calls if c.replace("\\", "/").endswith("/apps")]
-        self.assertEqual(apps, ["bun install --frozen-lockfile", "bun run typecheck", "bun run lint"])
-        self.assertIn("apps-lint.rc:0", r.stdout)
 
     def test_verify_runs_the_pipelines_ratchets_with_their_caps(self):
         # sonar-zero-5: api lint passed locally at 1548 warnings; PR Validation
         # caps it at API_MAX_WARNINGS=1546.
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
+        write(os.path.join(self.repo, "package.json"), '{"name": "x", "scripts": {"build": "b", "lint": "eslint ."}}')
+        write(os.path.join(self.repo, "package-lock.json"), "{}")
         write(os.path.join(self.repo, "apps", "package.json"), '{"name": "web", "scripts": {"lint": "eslint ."}}')
-        os.makedirs(os.path.join(self.repo, "apps", "node_modules"))
+        write(os.path.join(self.repo, "apps", "bun.lock"), "")
         write(os.path.join(self.repo, "pipeline", "pr-validation.yml"), """variables:
   - name: API_MAX_WARNINGS
     value: "1546"
@@ -304,16 +297,17 @@ jobs:
       - script: npm run knip -- --max-issues $(UNSET_CAP)
 """)
         self.fail_on("1546")
-        r, calls = self.run_script("verify.sh", self.repo, "--apps", "--no-test")
+        r, calls = self.run_script("verify.sh", self.repo, "--no-test")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("ratchet-api-max-warnings.rc:2", r.stdout)
         self.assertIn("ratchet-web-max-warnings.rc:0", r.stdout)
         cmds = [c.split(" @ ")[0] for c in calls]
-        # After the build, which type-aware lint needs; the apps cap replaces
-        # the plain apps lint; a cap with no value is skipped.
+        # After the build, which type-aware lint needs; each capped lint
+        # replaces the plain lint check in its folder; a cap with no value is skipped.
         self.assertLess(cmds.index("npm run build"), cmds.index("npm --workspace @hive/api run lint -- --max-warnings 1546"))
         self.assertIn("bun run lint --max-warnings 9", cmds)
         self.assertNotIn("bun run lint", cmds)
+        self.assertNotIn("npm run lint", cmds)
         self.assertFalse(any("knip" in c for c in cmds))
         self.assertNotIn("apps-lint.rc", r.stdout)
 
@@ -332,16 +326,17 @@ jobs:
         self.assertEqual(r.stdout.strip(), "ratchet-web-max" + TAB + "web" + TAB + "npx eslint . --max-warnings 4", r.stderr)
 
     def test_verify_no_test_skips_the_suite(self):
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
+        write(os.path.join(self.repo, "package.json"), '{"name": "x", "scripts": {"build": "b", "test": "t"}}')
         write(os.path.join(self.repo, "package-lock.json"), "{}")
         r, calls = self.run_script("verify.sh", self.repo, "--no-test")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("npm test", [c.split(" @ ")[0] for c in calls])
+        self.assertNotIn("npm run test", [c.split(" @ ")[0] for c in calls])
         self.assertIn("npm run build", [c.split(" @ ")[0] for c in calls])
 
-    def test_prepare_worktree_without_a_profile_keeps_the_original_commands(self):
+    def test_prepare_worktree_without_a_profile_pins_the_detected_commands(self):
         wt, toml, env = self.prepared(with_profile=False)
-        self.assertIn("/u-1 && npm test`", toml)
+        self.assertIn("/u-1/app && npm run test`", toml)
+        self.assertIn("/u-1/app && npx vitest run <files> --reporter=dot", toml)
         import tomllib
         tomllib.loads(toml)  # still valid TOML
         self.assertIn("127.0.0.1:55432", env)
@@ -357,12 +352,14 @@ class AffectedVerify(Layouts):
         remote = os.path.join(self.tmp, "remote.git")
         git("init", "-q", "--bare", "-b", "main", remote)
         git("clone", "-q", remote, self.repo)
-        write(os.path.join(self.repo, "package.json"), '{"name": "x"}')
+        write(os.path.join(self.repo, "package.json"),
+              '{"name": "x", "scripts": {"build": "b", "typecheck": "t", "test": "x"}}')
         write(os.path.join(self.repo, "package-lock.json"), "{}")
         write(os.path.join(self.repo, "api", "src", "a.ts"), "export const a = 1\n")
         write(os.path.join(self.repo, "README.md"), "x\n")
         if apps:
-            write(os.path.join(self.repo, "apps", "package.json"), '{"name": "web"}')
+            write(os.path.join(self.repo, "apps", "package.json"),
+                  '{"name": "web", "scripts": {"typecheck": "tsc", "test": "bun test"}}')
             write(os.path.join(self.repo, "apps", "bun.lock"), "")
             write(os.path.join(self.repo, "apps", "src", "b.ts"), "export const b = 1\n")
         write(os.path.join(self.repo, ".gitignore"), "node_modules/\n.env\n")
@@ -399,7 +396,7 @@ class AffectedVerify(Layouts):
         self.commit("api")
         r, calls = self.verify("--apps")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(sorted(self.cmds(calls)), ["npm run build", "npm run typecheck", "npm test"])
+        self.assertEqual(sorted(self.cmds(calls)), ["npm run build", "npm run test", "npm run typecheck"])
         self.assertIn("run  test: changed: api/src/a.ts", r.stdout)
         self.assertIn("skip apps-test: nothing under apps/ changed", r.stdout)
 
@@ -409,8 +406,8 @@ class AffectedVerify(Layouts):
         self.commit("apps")
         r, calls = self.verify()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.cmds(calls), ["bun run typecheck", "bun test"])
-        self.assertIn("skip test: nothing outside apps/, infra/ changed", r.stdout)
+        self.assertEqual(sorted(self.cmds(calls)), ["bun run test", "bun run typecheck"])
+        self.assertIn("skip test: nothing outside apps/ changed", r.stdout)
 
     def test_a_lockfile_or_full_forces_everything(self):
         self.repo_on_origin()
@@ -419,14 +416,14 @@ class AffectedVerify(Layouts):
         r, calls = self.verify()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(sorted(self.cmds(calls)),
-                         ["bun run typecheck", "bun test", "npm run build", "npm run typecheck", "npm test"])
+                         ["bun run test", "bun run typecheck", "npm run build", "npm run test", "npm run typecheck"])
         self.assertIn("forces the full run changed: package-lock.json", r.stdout)
         # --full on a docs-only change runs everything too (the cache aside: a
         # new commit is a new tree).
         write(os.path.join(self.repo, "README.md"), "changed\n")
         self.commit("docs")
         r, calls = self.verify("--full")
-        self.assertIn("npm test", self.cmds(calls))
+        self.assertIn("npm run test", self.cmds(calls))
 
     def test_a_passed_check_is_not_run_twice_on_the_same_tree(self):
         self.repo_on_origin(apps=False)
@@ -435,21 +432,22 @@ class AffectedVerify(Layouts):
         self.fail_on("typecheck")
         r, calls = self.verify()
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("build-typecheck.rc:2", r.stdout)
+        self.assertIn("typecheck.rc:2", r.stdout)
         r, calls = self.verify()
-        # The failed check runs again, the passed one is reused.
-        self.assertEqual(sorted(self.cmds(calls)), ["npm run build", "npm run typecheck"])
+        # The failed check runs again, the passed ones are reused.
+        self.assertEqual(self.cmds(calls), ["npm run typecheck"])
         self.assertIn("cached: test", r.stdout)
+        self.assertIn("cached: build", r.stdout)
         self.assertIn("test.rc:0", r.stdout)
         # Uncommitted changes turn the cache off.
         write(os.path.join(self.repo, "api", "src", "c.ts"), "x\n")
         r, calls = self.verify()
-        self.assertIn("npm test", self.cmds(calls))
+        self.assertIn("npm run test", self.cmds(calls))
         self.assertIn("cache: off", r.stdout)
         # --only re-runs just the named check.
         os.remove(os.path.join(self.repo, "api", "src", "c.ts"))
-        r, calls = self.verify("--only", "build-typecheck")
-        self.assertEqual(sorted(self.cmds(calls)), ["npm run build", "npm run typecheck"])
+        r, calls = self.verify("--only", "typecheck")
+        self.assertEqual(self.cmds(calls), ["npm run typecheck"])
         self.assertNotIn("test.rc", r.stdout)
 
     def fail_on(self, word):
@@ -481,7 +479,7 @@ class AffectedVerify(Layouts):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("database.rc:1", r.stdout)
         self.assertIn(f"nothing answers at 127.0.0.1:{port}", r.stdout)
-        self.assertNotIn("npm test", self.cmds(calls))
+        self.assertNotIn("npm run test", self.cmds(calls))
         self.assertIn("npm run build", self.cmds(calls))
         # With the port answering, the suite runs.
         srv = socket.socket()
@@ -492,7 +490,7 @@ class AffectedVerify(Layouts):
         finally:
             srv.close()
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("npm test", self.cmds(calls))
+        self.assertIn("npm run test", self.cmds(calls))
 
 
 class WorktreeDatabase(unittest.TestCase):

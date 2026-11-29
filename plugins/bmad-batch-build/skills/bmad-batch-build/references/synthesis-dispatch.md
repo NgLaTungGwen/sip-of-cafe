@@ -19,7 +19,7 @@ foreground `Agent` with that prompt. Synthesis gets two lists:
 - **Units in the run so far:** every ready unit of every wave up to now, in
   dependency order, with its agreed interfaces from the intake, its worker's
   `INTERFACES` line and its Task. With no dependencies, put the unit that owns
-  migrations and contracts first. The final synthesis builds the PR, the
+  the single-owner hotspots (migrations, shared packages) first. The final synthesis builds the PR, the
   ticket links and the drift check from this list, so it must hold the whole
   run, including a plain lane's units.
 - **To merge now:** the ready units of the parallel wave just finished, or

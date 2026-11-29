@@ -43,8 +43,9 @@ switches `<iwt>` back to `<ibranch>`.
 
 - `UNOWNED <path>` (exit 2): a file only you changed, such as a contract sync
   output or a repair outside every unit's files. Give each to the unit whose
-  intent it serves (generated contracts go to the unit that owns
-  `packages/contracts`), and run the command again with one
+  intent it serves (generated code goes to the unit that owns the
+  single-owner hotspot it is generated from: `profile.py hotspots "<root>"
+  single_owner`), and run the command again with one
   `--assign <path>=<unit>` per file. A file two independent units both need
   joins their stacks; that is fine.
 - `EXISTS <branch>` (exit 3): a local branch from an earlier attempt; add
@@ -69,7 +70,7 @@ typecheck, the same way as section 3 of `synthesis.md` with `--no-test`:
 
 ```bash
 cd <iwt> && git switch -q <pr branch>
-bash "<skill>/scripts/bg.sh" run "<iwt>" verify-pr<n> "bash '<skill>/scripts/heavy.sh' --weight 3 \"bash '<skill>/scripts/verify.sh' '<iwt>' [--apps] [--infra] --no-test\""
+bash "<skill>/scripts/bg.sh" run "<iwt>" verify-pr<n> "bash '<skill>/scripts/heavy.sh' --weight 3 \"bash '<skill>/scripts/verify.sh' '<iwt>' --no-test\""
 ```
 
 then `bg.sh wait` as usual. The installed `node_modules` come from

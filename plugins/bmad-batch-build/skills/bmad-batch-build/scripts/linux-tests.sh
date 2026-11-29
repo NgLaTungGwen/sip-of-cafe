@@ -58,7 +58,7 @@ fi
 
 runs="" skipped=""
 for d in "${!groups[@]}"; do
-  # A bun package (hive-factory's apps/) runs bun test, not vitest; its
+  # A bun package runs bun's own runner, not vitest; its
   # platform checks are not covered here.
   if [ -f "$wt/$d/bun.lock" ] || [ -f "$wt/$d/bun.lockb" ]; then skipped+="$d "; continue; fi
   runs+="cd /w/$d && su node -c 'npx vitest run ${groups[$d]}--reporter=dot' || rc=1; "

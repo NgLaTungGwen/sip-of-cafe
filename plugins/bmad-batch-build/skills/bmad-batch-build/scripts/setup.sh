@@ -19,6 +19,8 @@
 #                             copied install), or it can't run (BLOCKED)
 #   IGNORE ok|added           .claude/worktrees kept out of git status
 #   BASE <branch>             the default branch (when there is no profile)
+#   PROFILE written ...       a legacy install got its first profile (detect,
+#                             plus its old database defaults); review it
 #   REMOTE ado|github|other|none
 #   TICKETS ado|gh|off (<why>)
 #                             Azure DevOps tickets with an ADO remote and az;
@@ -157,6 +159,39 @@ fi
 # Neither: the branch the main checkout is on (a repo whose trunk has another name).
 [ -n "$base" ] || base=$(git -C "$root" symbolic-ref --quiet --short HEAD 2>/dev/null)
 echo "BASE ${base:-main}"
+
+# A legacy install (installs.json lists the root with "legacy": true) ran
+# without a profile, on commands one project's layout had hard-coded in the
+# scripts. Those are gone, so it gets the profile detect drafts, plus the
+# database defaults it ran with (lib-db.sh's no-profile mode), written once;
+# it shows in the approval table like any first run's. Never fails the run.
+if [ -n "$py" ] && [ ! -f "$root/.claude/bmad-batch-project.json" ] && "$py" -c '
+import json, os, sys
+store = os.environ.get("BMAD_RUNS_DIR") or os.path.expanduser("~/.claude/bmad-batch-runs")
+path = os.path.join(store, "install", "installs.json")
+try:
+    targets = json.load(open(path, encoding="utf-8")).get("targets") or []
+except (OSError, ValueError, AttributeError):
+    targets = []
+same = lambda p: os.path.normcase(os.path.realpath(p))
+sys.exit(0 if any(isinstance(t, dict) and t.get("legacy") and same(str(t.get("root", ""))) == same(sys.argv[1])
+                  for t in targets) else 1)' "$root" 2>/dev/null; then
+  . "$skill/scripts/lib-profile.sh"
+  . "$skill/scripts/lib-db.sh"
+  dbmode=$(db_mode "$root")
+  if "$py" "$skill/scripts/profile.py" detect "$root" --write > /dev/null 2>&1; then
+    if [ "$dbmode" = hive ]; then
+      for k in host port test_suffix template_sql clone_sql; do
+        v=$(db_conf "$root" hive "$k") && [ -n "$v" ] && "$py" "$skill/scripts/profile.py" set "$root" "database.$k" "$v" > /dev/null 2>&1
+      done
+      grep -q '"db:migrate"' "$root/package.json" 2>/dev/null &&
+        "$py" "$skill/scripts/profile.py" set "$root" database.migrate '{"dir": ".", "cmd": "npm run db:migrate"}' > /dev/null 2>&1
+    fi
+    echo "PROFILE written for this legacy install (detected commands$([ "$dbmode" = hive ] && echo ", plus its old database defaults")): show it in the approval table and confirm it"
+  else
+    echo "PROFILE not written for this legacy install (profile.py detect failed): the scripts use the detected commands"
+  fi
+fi
 
 # Where tickets and the PR go.
 url=$(git -C "$root" remote get-url origin 2>/dev/null || true)

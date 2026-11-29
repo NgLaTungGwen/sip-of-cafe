@@ -42,11 +42,15 @@ commands in the project profile, `<root>/.claude/bmad-batch-project.json`
 
 - `PROFILE ok`: nothing to do. The approval table says "Project commands:
   confirmed <date>".
-- `PROFILE none`: if `~/.claude/bmad-batch-runs/install/installs.json` lists
-  `<root>` with `"legacy": true`, skip the profile; the scripts keep their
-  original commands. Otherwise run
+- `PROFILE none`: run
   `python "<skill>/scripts/profile.py" detect "<root>" --write`, which drafts
-  the profile from the lockfiles and package scripts. Then read the
+  the profile from the lockfiles and package scripts: the install steps, then
+  the prebuild steps (shared packages built to a gitignored folder, code
+  generation; each with the `when_changed` paths that re-run it after a
+  merge), the checks, the suite, the other package folders the suite does not
+  reach, and the `hotspots` (paths one unit owns, paths that force the full
+  suite). The scripts carry no project's commands of their own: without a
+  profile they run what detect would draft. Then read the
   repository's AGENTS.md, CLAUDE.md, README and CONTRIBUTING for how it
   installs, builds, tests and typechecks, and correct it with
   `python "<skill>/scripts/profile.py" set "<root>" <key> '<JSON value>'`
@@ -66,11 +70,17 @@ commands in the project profile, `<root>/.claude/bmad-batch-project.json`
   port; see the docstring of `profile.py`): every unit is then checked in the
   running app, and the gate holds it to that. Show `profile.py show "<root>"` in the
   approval table under "Project commands (first run in this repository)",
-  and after approval run `python "<skill>/scripts/profile.py" confirm "<root>"`.
-  A correction from the user goes in with `profile.py set` before confirming.
-- `PROFILE stale`: lockfiles or package scripts changed since it was
-  confirmed. Run `profile.py detect "<root>"` without `--write`, update the
+  prebuild steps and hotspots included, and after approval run
+  `python "<skill>/scripts/profile.py" confirm "<root>"`. A correction from
+  the user goes in with `profile.py set` before confirming (for example
+  `set "<root>" hotspots.single_owner '["db/migrations/**"]'`, or the whole
+  `install` or `after_merge` list).
+- `PROFILE stale`: lockfiles, package scripts or the prebuild inputs
+  (workspace lists, a member's entry points, `turbo.json`, `nx.json`, the
+  tsconfig references) changed since it was confirmed. Run `profile.py detect "<root>"` without `--write`, update the
   file where the commands changed, show what changed in the approval table,
   and confirm after approval.
 - `PROFILE unconfirmed`: show it in the approval table and confirm after
-  approval.
+  approval. Setup's `PROFILE written for this legacy install` line means it
+  just wrote this one for a project listed with `"legacy": true` in
+  `installs.json`; say so in the approval table.
