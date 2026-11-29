@@ -7,6 +7,7 @@ usage: python profile.py detect <root> [--write]   draft a profile from the file
        python profile.py confirm <root>            mark it confirmed (after approval)
        python profile.py get <root or worktree> <key>
        python profile.py branch <root> <type> <slug>   the run's branch name, from branch_pattern
+       python profile.py due <worktree> <install|after_merge> <rev>   which steps re-run after a merge
        python profile.py set <root> <key[.field]> <JSON value>   change one field
                                                 (e.g. set . suite '{"dir": ".", "cmd": "npm test"}')
 
@@ -28,8 +29,15 @@ workspace packages built to a gitignored folder (through turbo, nx, pnpm or
 lerna when the repository uses one, else `tsc -b` for TypeScript project
 references, else one build per package in dependency order), and code
 generation (codegen-like package scripts, prisma, graphql-codegen, buf, go
-generate, a Makefile codegen target). notes says which it used. An entry may
-carry "when_changed": [globs]: the folders the step builds from.
+generate, a Makefile codegen target). notes says which it used.
+
+An install or after_merge entry may carry "when_changed": [globs], the paths
+it builds from. After a merge (merge-units.sh, through `due`) such a step
+re-runs only when one of those paths or a lockfile changed; without it an
+after_merge step runs after every merge and an install step when its
+folder's lockfile or manifest changed. A glob without "/" matches a file
+name at any depth; with "/" it matches the whole path ("*" crosses "/", and
+a leading "**/" may match nothing).
 
 An optional "app" turns on the check in the running app (app-check.sh):
 
@@ -96,6 +104,7 @@ object's fields as "key<TAB>value" lines; it exits 1 when there is no profile
 or no such key, which tells a script to fall back.
 """
 import datetime as dt
+import fnmatch
 import glob
 import hashlib
 import json
@@ -513,6 +522,64 @@ def prebuild_inputs(root):
     return parts
 
 
+# Files whose change means the dependencies changed: any lockfile re-runs a
+# when_changed step, and an install step without when_changed re-runs when
+# its own folder's lockfile or manifest changed.
+LOCK_NAMES = [x for x, _ in LOCKS] + ["Cargo.lock", "go.sum", "poetry.lock", "uv.lock", "Pipfile.lock"]
+MANIFESTS = ["package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock", "package.json",
+             "requirements.txt", "pyproject.toml", "go.sum", "Cargo.lock"]
+
+
+def glob_match(path, pattern):
+    """A profile glob: one without "/" matches a file name at any depth; one
+    with "/" matches the whole path, where * also crosses "/" and a leading
+    **/ may match nothing."""
+    path = path.replace("\\", "/")
+    if "/" not in pattern:
+        return fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], pattern)
+    if pattern.startswith("**/") and glob_match(path, pattern[3:]):
+        return True
+    return fnmatch.fnmatchcase(path, pattern)
+
+
+def due(steps, files, kind, also=()):
+    """[(run|skip, dir, cmd, why)] for the <kind> ("install" or "after_merge")
+    steps after a merge that changed <files> (None: unknown, so all run).
+    A step with when_changed runs when one of those globs or a lockfile
+    matches a changed file. Without it, an after_merge step always runs (as
+    before 0.23.0) and an install step runs when its folder's lockfile or
+    manifest changed. An install step that is also in <also> (the
+    after_merge steps) is skipped: it runs there."""
+    out = []
+    locks = [f for f in files or [] if f.rsplit("/", 1)[-1] in LOCK_NAMES]
+    for st in steps or []:
+        if not isinstance(st, dict) or not st.get("cmd"):
+            continue
+        d, cmd, when = st.get("dir") or ".", st["cmd"], st.get("when_changed")
+        if kind == "install" and any(isinstance(a, dict) and (a.get("dir") or ".") == d and a.get("cmd") == cmd
+                                     for a in also):
+            out.append(("skip", d, cmd, "runs as an after-merge step"))
+        elif files is None:
+            out.append(("run", d, cmd, "the merged changes could not be read"))
+        elif when:
+            hit = [f for f in files if any(glob_match(f, g) for g in when)] or locks
+            out.append(("run", d, cmd, f"changed: {hit[0]}") if hit else
+                       ("skip", d, cmd, f"nothing in {', '.join(when)} or a lockfile changed"))
+        elif kind == "after_merge":
+            out.append(("run", d, cmd, "runs after every merge"))
+        else:
+            mine = [(d.strip("/") + "/" + m) if d not in (".", "") else m for m in MANIFESTS]
+            hit = [f for f in files if f in mine]
+            out.append(("run", d, cmd, f"changed: {hit[0]}") if hit else ("skip", d, cmd, "its lockfile and manifest are unchanged"))
+    return out
+
+
+def changed_since(path, rev):
+    """Files changed between <rev> and HEAD in <path>, or None."""
+    r = subprocess.run(["git", "-C", path, "diff", "--name-only", rev, "HEAD"], capture_output=True, text=True)
+    return [x.strip() for x in r.stdout.splitlines() if x.strip()] if r.returncode == 0 else None
+
+
 def fingerprint(root):
     """Lockfiles, package scripts and the prebuild inputs (prebuild_inputs):
     when they change, the profile may be stale."""
@@ -742,6 +809,14 @@ def main(args):
         if name is None:
             return 1
         print(name)
+        return 0
+    if cmd == "due":
+        if len(args) < 4 or args[2] not in ("install", "after_merge"):
+            print("usage: profile.py due <worktree> <install|after_merge> <rev>")
+            return 2
+        for line in due(prof.get(args[2]), changed_since(root, args[3]), args[2],
+                        also=prof.get("after_merge") or [] if args[2] == "install" else ()):
+            print("\t".join(line))
         return 0
     if cmd == "get":
         v = get(prof, args[2])

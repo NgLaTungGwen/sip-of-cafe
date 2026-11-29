@@ -207,5 +207,85 @@ class Stale(Repo):
         self.assertEqual(profile.prebuild_inputs(self.root), [])
 
 
+BASH = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+
+class WhenChanged(Repo):
+    """after_merge re-ran every step after every merge; a step with
+    when_changed re-runs only when its paths or a lockfile changed."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(self.tmp, "ran.txt")
+        self.env = dict(GIT_ENV, BMAD_HEAVY_DIR=os.path.join(self.tmp, "heavy"))
+        self.w(".gitignore", ".claude/\n")
+        self.w("packages/types/index.ts", "1\n")
+        self.w("api/a.ts", "1\n")
+        self.w("package-lock.json", "{}\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "init")
+        self.installed = self.git("rev-parse", "HEAD")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True, text=True,
+                              env=GIT_ENV).stdout.strip()
+
+    def step(self, name, **kw):
+        # In a child shell: merge-units.sh sends an install step's own output to /dev/null.
+        return dict({"dir": ".", "cmd": f"sh -c 'echo {name} >> \"{self.log}\"'"}, **kw)
+
+    def merge(self, prof, rel, *extra):
+        profile.save(self.root, dict({"base": "main"}, **prof))
+        self.git("checkout", "-q", "-B", "u1", "main")
+        self.w(rel, "2\n")
+        self.git("commit", "-qam", "u1")
+        self.git("checkout", "-q", "-B", "int", "main")
+        if os.path.exists(self.log):
+            os.remove(self.log)
+        r = subprocess.run([BASH, os.path.join(SCRIPTS, "merge-units.sh"), self.root, *extra, "u1:unit one"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ran = open(self.log).read().split() if os.path.exists(self.log) else []
+        return r.stdout, ran
+
+    def test_a_step_runs_only_when_its_paths_or_a_lockfile_changed(self):
+        prof = {"after_merge": [self.step("types", when_changed=["packages/types/**"]), self.step("always")]}
+        out, ran = self.merge(prof, "packages/types/index.ts")
+        self.assertEqual(ran, ["types", "always"])
+        out, ran = self.merge(prof, "api/a.ts")
+        # A step without when_changed keeps running after every merge.
+        self.assertEqual(ran, ["always"])
+        self.assertIn("skipped (nothing in packages/types/** or a lockfile changed)", out)
+        out, ran = self.merge(prof, "package-lock.json")
+        self.assertEqual(ran, ["types", "always"])
+
+    def test_a_prebuild_install_step_runs_once_after_the_reinstall(self):
+        build = self.step("build", when_changed=["packages/types/**"])
+        prof = {"install": [self.step("install"), build], "after_merge": [build]}
+        out, ran = self.merge(prof, "package-lock.json", "--installed", self.installed)
+        # The reinstall first, the build once (as an after-merge step), not twice.
+        self.assertEqual(ran, ["install", "build"])
+        self.assertLess(out.index("DEPS reinstalled: ."), out.index("AFTER_MERGE .:"))
+        out, ran = self.merge(prof, "api/a.ts", "--installed", self.installed)
+        self.assertEqual(ran, [])
+        self.assertIn("DEPS unchanged", out)
+
+    def test_due_runs_everything_when_the_diff_cannot_be_read(self):
+        steps = [self.step("a", when_changed=["x/**"])]
+        self.assertEqual(profile.due(steps, None, "after_merge")[0][0], "run")
+        self.assertEqual(profile.due([self.step("i")], ["web/package.json"], "install")[0][0], "skip")
+        self.assertEqual(profile.due([dict(self.step("i"), dir="web")], ["web/package.json"], "install")[0][0], "run")
+
+    def test_globs(self):
+        for path, pattern, want in (("a/b/package-lock.json", "package-lock.json", True),
+                                    ("migrations/1.sql", "**/migrations/**", True),
+                                    ("db/migrations/1.sql", "**/migrations/**", True),
+                                    ("packages/types/src/x.ts", "packages/types/**", True),
+                                    ("packages/typesx/a.ts", "packages/types/**", False),
+                                    ("api/tsconfig.build.json", "tsconfig*.json", True)):
+            self.assertEqual(profile.glob_match(path, pattern), want, (path, pattern))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -139,6 +139,11 @@ mechanical repairs:
 - `DEPS`: it reinstalled only what a merged lockfile changed. Never hand-merge
   `package-lock.json` or `apps/bun.lock`; regenerate a conflicted one with
   `npm install`, or `bun install` in `apps/`.
+- `AFTER_MERGE <dir>: <cmd>`: the profile's prebuild and code generation
+  steps, run after the reinstall: `ok`, `changed files, committed`,
+  `skipped (...)` when none of the step's `when_changed` paths and no
+  lockfile changed, or `FAILED`: run the command in `<iwt>/<dir>` and fix
+  the cause.
 
 Then the checks only you can do, which parallel branches have broken here
 before:

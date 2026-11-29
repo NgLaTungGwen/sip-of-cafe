@@ -20,12 +20,16 @@
 #   CONTRACTS   unchanged, or synced (it ran sync-contracts.mjs and committed)
 #   DEPS        unchanged, or reinstalled (a lockfile differs from --installed,
 #               the revision the worktree's node_modules was installed from)
+#   AFTER_MERGE <dir>: <cmd>: ok, changed files, committed, skipped (<why>) or
+#               FAILED; one per profile after_merge step, after DEPS. A step
+#               with when_changed runs only when those paths or a lockfile
+#               changed since --installed (else the base): profile.py due.
 # and exits 0, or 4 when a check needs the agent.
 set -uo pipefail
 
 wt=${1:?usage: merge-units.sh <worktree> [--installed <rev>] [<branch>:<title> ...]}
 shift
-installed=""
+installed="" installed_rev=""
 if [ "${1:-}" = --installed ]; then installed=$2; shift 2; fi
 cd "$wt" || exit 2
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -99,12 +103,31 @@ else
   fi
 fi
 
-# The project profile's after-merge steps (code generation and the like),
-# committed when they change tracked files.
-if [ "$has_profile" = 1 ] && steps=$(profile_get "$wt" after_merge) && [ -n "$steps" ]; then
-  while IFS=$'\t' read -r d cmd; do
+# Dependencies with a project profile: rerun each install step the merges
+# made due (profile.py due: its folder's lockfile or manifest changed, or for
+# a step with when_changed, those paths or a lockfile). First, so the
+# after-merge steps below build on the merged dependencies.
+if [ -n "$installed" ] && [ "$has_profile" = 1 ]; then
+  deps=""
+  while IFS=$'\t' read -r what d cmd _; do
+    [ "$what" = run ] || continue
+    bash "$heavy" --priority "cd '$wt/$d' && $cmd > /dev/null" || { need=1; deps="$deps $d-failed"; }
+    deps="$deps $d"
+  done <<< "$("$PROFILE_PY" "$scripts/profile.py" due "$wt" install "$installed" | tr -d '\r')"
+  echo "DEPS ${deps:+reinstalled:}${deps:-unchanged}"
+  installed_rev=$installed
+  installed=""
+fi
+
+# The project profile's after-merge steps (prebuild and code generation),
+# committed when they change tracked files. A step with when_changed runs only
+# when those paths or a lockfile changed since the install (or the base).
+if [ "$has_profile" = 1 ]; then
+  while IFS=$'\t' read -r what d cmd why; do
     [ -n "$cmd" ] || continue
-    if (cd "$wt/$d" && bash -c "$cmd") > /dev/null 2>&1; then
+    if [ "$what" != run ]; then
+      echo "AFTER_MERGE $d: $cmd: skipped ($why)"
+    elif (cd "$wt/$d" && bash -c "$cmd") > /dev/null 2>&1; then
       if [ -n "$(git status --porcelain)" ]; then
         git add -A && git commit -qm "fix(merge): $cmd"
         echo "AFTER_MERGE $d: $cmd: changed files, committed"
@@ -115,22 +138,7 @@ if [ "$has_profile" = 1 ] && steps=$(profile_get "$wt" after_merge) && [ -n "$st
       need=1
       echo "AFTER_MERGE $d: $cmd: FAILED"
     fi
-  done <<< "$steps"
-fi
-
-# Dependencies with a project profile: rerun each install whose folder's
-# lockfile or package.json the merges changed.
-if [ -n "$installed" ] && [ "$has_profile" = 1 ]; then
-  deps=""
-  while IFS=$'\t' read -r d cmd; do
-    [ -n "$cmd" ] || continue
-    git diff --quiet "$installed" -- "$d/package-lock.json" "$d/bun.lock" "$d/bun.lockb" "$d/pnpm-lock.yaml" \
-      "$d/yarn.lock" "$d/package.json" "$d/requirements.txt" "$d/pyproject.toml" "$d/go.sum" "$d/Cargo.lock" && continue
-    bash "$heavy" --priority "cd '$wt/$d' && $cmd > /dev/null" || { need=1; deps="$deps $d-failed"; }
-    deps="$deps $d"
-  done <<< "$(profile_get "$wt" install)"
-  echo "DEPS ${deps:+reinstalled:}${deps:-unchanged}"
-  installed=""
+  done <<< "$("$PROFILE_PY" "$scripts/profile.py" due "$wt" after_merge "${installed_rev:-$base}" | tr -d '\r')"
 fi
 
 # Dependencies: reinstall only what a merged lockfile changed.
