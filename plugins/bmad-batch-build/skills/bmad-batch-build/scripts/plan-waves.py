@@ -157,9 +157,14 @@ of every unit of that wave and later ones not yet measured. The waves and the
 mode stay as approved; units already run keep their estimates.
 
 --accuracy compares recorded units with their estimate (the one the plan gave
-when recorded, else today's model) and says whether the estimates run low,
-then whole runs per mode: active minutes over the estimate, for runs that had
-workers.
+when recorded, else today's model) and says whether the estimates run low;
+then, per project, the mean log error of the recorded estimates against the
+naive baseline (the median of the project's units before each one), which is
+the accuracy gate: a project whose estimates lose to it over 5 or more units
+gets "cut": false, as a cold one does; then whole runs per mode: active
+minutes over the estimate, for runs that had workers. A project whose latest
+5 estimates erred 1.5x more than the ones before is drifting: only its latest
+8 units train its model, and it is not calibrated.
 """
 import datetime as dt
 import json
@@ -169,8 +174,8 @@ import re
 import statistics
 import sys
 
-from estimate import (COLD_UNITS, DEFAULT, DEFAULT_KIND, SPREAD_CAP, calibration, command_minutes, file_lines,
-                      fixed_cost, is_suite, kind_of, load_model, order_stat, read_jsonl, read_profile, samples_of,
+from estimate import (BEAT_MIN, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, calibration,
+                      command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model, order_stat, read_jsonl, read_profile, samples_of,
                       save_model, size_key, stack_of, stacks, unit_minutes)
 
 WARM = 10        # saved per lane unit after the first
@@ -636,8 +641,14 @@ def mode_line(units, result, p80=None, state=None):
 
 
 def accuracy(project=None, rows=None):
-    """How the estimates compared with the recorded unit minutes."""
-    samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
+    """How the estimates compared with the recorded unit minutes, overall
+    and per project against that project's naive baseline (the accuracy
+    gate: a project's estimates cut units only while they beat it)."""
+    rows = read_jsonl("runs.jsonl") if rows is None else rows
+    samples = samples_of(rows)
+    by_project = {}
+    for s in samples:
+        by_project.setdefault(s["project"], []).append(s)
     if project:
         samples = [s for s in samples if s["project"] == project] or samples
     if not samples:
@@ -650,7 +661,7 @@ def accuracy(project=None, rows=None):
         if est:
             recorded += 1
         else:
-            est = unit_minutes({"size": s["size"], "items": s["items"]}, model)
+            est = unit_minutes({"size": s["size"], "items": s["items"], "kind": s["kind"]}, model)
         r = s["min"] / est
         ratios.append(r)
         by_size.setdefault(s["size"], []).append(r)
@@ -666,7 +677,18 @@ def accuracy(project=None, rows=None):
     for size in DEFAULT:
         if size in by_size:
             lines.append(f"  {size}: n={len(by_size[size])}, median {statistics.median(by_size[size]):.2f}x")
-    by_mode = run_ratios(read_jsonl("runs.jsonl") if rows is None else rows, project)
+    lines.append("  per project, mean |log(actual/estimate)| of the recorded estimates against the project's "
+                 "median so far (lower is better):")
+    for name in sorted(by_project, key=str):
+        if project and name != project:
+            continue
+        err, base, k = errors(by_project[name])
+        verdict = {"beats": "beats the baseline, so its estimates may cut units",
+                   "worse": "does not beat the baseline, so its estimates never cut a unit",
+                   "unproven": f"needs {BEAT_MIN} units with a recorded estimate to tell"}[gate(by_project[name])]
+        nums = f"estimate {err:.2f}, baseline {base:.2f} over {k} unit(s); " if k else ""
+        lines.append(f"    {name}: {nums}{verdict}" + ("; drifting" if drifting(by_project[name]) else ""))
+    by_mode = run_ratios(rows, project)
     if by_mode:
         n_runs = sum(len(v) for v in by_mode.values())
         lines.append(f"  whole runs: {n_runs} with workers and an estimate, active minutes (wall - user wait)/estimate:")
@@ -762,11 +784,11 @@ def project_model(root, project, rows):
     return model, fixed_src, {"stack": stack, "fingerprint": fingerprint, "fixed_since": since}
 
 
-def estimates(t, spread, state):
-    """{unit id: {p50, p80, budget, cut}} for unit minutes t: a cold project's
-    budgets never cut a unit."""
-    return {i: {"p50": m, "p80": round(m * spread), "budget": budget(m, round(m * spread), state),
-                "cut": state != "cold"} for i, m in t.items()}
+def estimates(t, spread, state, cut):
+    """{unit id: {p50, p80, budget, cut}} for unit minutes t; cut is the
+    model's: whether its budgets may stop a unit."""
+    return {i: {"p50": m, "p80": round(m * spread), "budget": budget(m, round(m * spread), state), "cut": cut}
+            for i, m in t.items()}
 
 
 def opt(args, name, default=None):
@@ -819,9 +841,8 @@ def main(args):
         p80 = round(result["estimate"] * spread)
     else:
         p80 = plan(units, busy=busy, max_par=max_par, times=t80, queue=queue, heavy=heavy, synth=synth)["estimate"]
-    unit_est = estimates(t, spread, state)
+    unit_est = estimates(t, spread, state, model["cut"])
     budgets = {i: e["budget"] for i, e in unit_est.items()}
-    cut = state != "cold"
     print(f"parallel cap: {max_par} workers per wave ({cap_why})")
     for i, w in enumerate(result["waves"], 1):
         print(f"wave {i}: units {', '.join(map(str, w['units']))} — {w['run']}, ≈{w['minutes']} min")
@@ -831,8 +852,10 @@ def main(args):
           + f"; before the first item {model['base']} ({model['base_source']}; {fixed_src}); per item "
           + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})" for k in kinds)
           + f"; p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
-    print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'})"
-          + ("; budgets are only notes, no unit is cut" if not cut else ""))
+    print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'}; "
+          f"against the project's median: {model['gate']})"
+          + (f"; drifting: only its latest {DRIFT_KEEP} units train it" if model["drift"] else "")
+          + ("; budgets are only notes, no unit is cut" if not model["cut"] else ""))
     print("estimates: " + ", ".join(f"unit {u['id']} ≈{t[u['id']]} min (budget {budgets[u['id']]})" for u in units))
     path_ids, path_min = critical_path(units, t)
     print(f"Critical path: {' → '.join(map(str, path_ids))} ≈{path_min} min, the least the run can take.")
@@ -910,7 +933,7 @@ def recalibrate(args):
     spread = model["spread"] if state == "cold" else mode_spread(data.get("mode"), rows, model["spread"], project)[0]
     later = [by_id[str(i)] for w in waves[nxt - 1:] for i in w["units"] if str(i) not in measured]
     t = {u["id"]: unit_minutes(u, model, root) for u in later}
-    new = estimates(t, spread, state)
+    new = estimates(t, spread, state, model["cut"])
     print(f"Recalibrated: {state} estimate, {model['measured']} unit(s) of {project} measured "
           f"({len(measured)} in this run).")
     for u in later:

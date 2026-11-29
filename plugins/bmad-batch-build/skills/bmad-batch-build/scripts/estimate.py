@@ -29,6 +29,9 @@ COLD_UNITS = 3       # measured units of a project before its estimates may cut 
 CALIBRATED_UNITS = 10  # more measured units than this, and beating the baseline, make a project calibrated
 COLD_SPREAD = 2.5    # p80 / p50 of a cold project: nothing of it is measured yet
 BEAT_MIN = 5         # units with a recorded estimate before the model can be said to beat the baseline
+DRIFT_WINDOW = 5     # the latest units with a recorded estimate that drift detection compares with the older ones
+DRIFT_RATIO = 1.5    # their mean log error over the older units' that counts as drift
+DRIFT_KEEP = 8       # the latest units of a drifting project that still train its model
 VERIFY_ROUNDS = 2    # full-suite runs every unit pays (its baseline and its final verify)
 PLAN_MIN = 20        # minutes of spec and plan on top of the measured install and suites
 FIXED_RECENT = 5     # the latest installs and suites of a repository that measure its fixed cost
@@ -93,14 +96,33 @@ def errors(own):
     return statistics.mean(model), statistics.mean(base), len(model)
 
 
+def gate(own):
+    """beats, worse or unproven: whether the estimates recorded for this
+    project's units beat its naive baseline, over at least BEAT_MIN units."""
+    err, base, n = errors(own)
+    if n < BEAT_MIN:
+        return "unproven"
+    return "beats" if err < base else "worse"
+
+
+def drifting(own):
+    """True when the latest DRIFT_WINDOW units with a recorded estimate erred
+    DRIFT_RATIO times more, on average, than the ones before them (at least
+    as many)."""
+    errs = [abs(math.log(s["min"] / s["est"])) for s in own if s["est"]]
+    if len(errs) < 2 * DRIFT_WINDOW:
+        return False
+    recent, older = errs[-DRIFT_WINDOW:], errs[:-DRIFT_WINDOW]
+    return statistics.mean(recent) > DRIFT_RATIO * statistics.mean(older)
+
+
 def confidence(own):
     """cold, warming or calibrated, from one project's measured units: cold
     under COLD_UNITS, calibrated over CALIBRATED_UNITS when the recorded
-    estimates beat the baseline over at least BEAT_MIN units, else warming."""
+    estimates beat the baseline (gate) and are not drifting, else warming."""
     if len(own) < COLD_UNITS:
         return "cold"
-    err, base, n = errors(own)
-    return "calibrated" if len(own) > CALIBRATED_UNITS and n >= BEAT_MIN and err < base else "warming"
+    return "calibrated" if len(own) > CALIBRATED_UNITS and gate(own) == "beats" and not drifting(own) else "warming"
 
 
 def read_profile(root):
@@ -283,13 +305,17 @@ def pooled(prior, got):
 def calibration(project=None, rows=None, fixed=None, stack=None, stacks=None):
     """The model of one project's unit minutes: size minutes and minutes per
     item of each kind, the minutes before the first item (the measured fixed
-    cost when there is one, fitted once there are FIT_MIN units), p80/p50
-    and the project's confidence state. Only this project's own units train
-    it; other projects whose profile stack is the same (stacks maps project
+    cost when there is one, fitted once there are FIT_MIN units), p80/p50,
+    the project's confidence state, drift and accuracy gate, and whether its
+    estimates may cut a unit. Only this project's own units train it (only
+    the latest DRIFT_KEEP while it drifts); other projects whose profile stack is the same (stacks maps project
     -> stack, stack is this one's) give its kinds a weak prior, each kind
     only from units of the same kind."""
     samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
-    mine = [s for s in samples if project and s["project"] == project]
+    own = [s for s in samples if project and s["project"] == project]
+    drift = drifting(own)
+    # A drifting project trains on its latest units only.
+    mine = own[-DRIFT_KEEP:] if drift else own
     pool = [s for s in samples if s["project"] != project and similar(stack, (stacks or {}).get(s["project"]))]
     base, base_source = (fixed, "measured fixed cost") if fixed else (BASE_ITEMS, "default")
     fitted = {}
@@ -320,8 +346,11 @@ def calibration(project=None, rows=None, fixed=None, stack=None, stacks=None):
         g, p = rates(pool, kind), rates(mine, kind)
         rate[kind] = max(blend(pooled(prior, g), p), RATE_FLOOR)
         rate_source[kind] = source(g, p)
+    state = confidence(own)
     model = {"size": size, "size_source": size_source, "base": base, "base_source": base_source, "rate": rate,
-             "rate_source": rate_source, "state": confidence(mine), "measured": len(mine)}
+             "rate_source": rate_source, "state": state, "measured": len(own), "drift": drift, "gate": gate(own),
+             # The estimates may cut a unit only once measured, and never while they lose to the baseline.
+             "cut": state != "cold" and gate(own) != "worse"}
     model["spread"] = COLD_SPREAD
     if model["state"] != "cold":
         # How far this project's units ran past what the model says of them.

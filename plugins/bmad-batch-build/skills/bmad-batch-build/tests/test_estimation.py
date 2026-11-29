@@ -456,6 +456,60 @@ class WithinARun(unittest.TestCase):
         self.assertEqual(cost.phase_minutes(worker, subs), {"code": 40, "plan": 20, "review": 30})
 
 
+def est_units(project, pairs):
+    """A recorded run of <project> whose M units are (minutes, recorded estimate)."""
+    return {"project": project, "unit_minutes": [{"id": i, "size": "M", "min": m, "est": e}
+                                                 for i, (m, e) in enumerate(pairs, 1)]}
+
+
+class DriftAndGate(unittest.TestCase):
+    def own(self, pairs):
+        return est.samples_of([est_units("p", pairs)])
+
+    def test_drift_is_the_latest_errors_rising_over_the_older_ones(self):
+        steady = [(100, 110)] * est.DRIFT_WINDOW
+        self.assertTrue(est.drifting(self.own(steady + [(300, 100)] * est.DRIFT_WINDOW)))
+        self.assertFalse(est.drifting(self.own(steady + [(100, 110)] * est.DRIFT_WINDOW)))
+        self.assertFalse(est.drifting(self.own(steady + [(300, 100)] * (est.DRIFT_WINDOW - 1))))  # too few
+        self.assertFalse(est.drifting(self.own([(m, None) for m in [100] * 5 + [300] * 5])))       # no estimates
+
+    def test_a_drifting_project_trains_on_its_latest_units_and_is_not_calibrated(self):
+        pairs = [(100, 100)] * 10 + [(300, 100)] * est.DRIFT_WINDOW
+        model = est.calibration("p", [est_units("p", pairs)])
+        self.assertTrue(model["drift"])
+        self.assertEqual(model["size"]["ac"]["M"], round((8 * 300 + est.K * 100) / (8 + est.K)))  # latest 8: 3x100, 5x300
+        self.assertNotEqual(model["state"], "calibrated")
+        self.assertEqual(model["measured"], 15)
+
+    def test_estimates_that_lose_to_the_baseline_never_cut(self):
+        worse = est.calibration("p", [est_units("p", [(100, 400)] * est.BEAT_MIN + [(100, 400)])])
+        self.assertEqual((worse["state"], worse["gate"], worse["cut"]), ("warming", "worse", False))
+        unproven = est.calibration("p", [est_units("p", [(100, 400)] * est.COLD_UNITS)])
+        self.assertEqual((unproven["gate"], unproven["cut"]), ("unproven", True))
+
+    def test_the_gate_reaches_the_plan_and_straggler(self):
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "p")
+        os.makedirs(root)
+        write_jsonl(os.path.join(store, "runs.jsonl"), [est_units("p", [(100, 400)] * 6)])
+        out, saved, path = plan_script(store, root, [unit(1)])
+        self.assertIn("against the project's median: worse", out)
+        self.assertIs(saved["unit_estimates"]["1"]["cut"], False)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "straggler.py"), path, "1=9999"],
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0)
+
+    def test_accuracy_reports_each_project_against_its_baseline(self):
+        rows = [est_units("good", [(m, m) for m in [60, 140] * 3]), est_units("bad", [(100, 400)] * 6),
+                est_units("new", [(100, 90)] * 2)]
+        text = "\n".join(waves.accuracy(rows=rows))
+        self.assertRegex(text, r"good: estimate 0\.00, baseline 0\.\d+ over 5 unit\(s\); beats the baseline")
+        self.assertIn("bad: estimate 1.39, baseline 0.00 over 5 unit(s); does not beat the baseline", text)
+        self.assertIn("new: estimate 0.11, baseline 0.00 over 1 unit(s); needs 5 units", text)
+        only = "\n".join(waves.accuracy("bad", rows=rows))
+        self.assertNotIn("good:", only)
+
+
 class OldRows(unittest.TestCase):
     def test_rows_that_are_not_well_formed_are_skipped(self):
         rows = ["garbage", {"unit_minutes": "x"}, {"project": "p", "unit_minutes": [
@@ -463,6 +517,31 @@ class OldRows(unittest.TestCase):
             {"size": "XL", "min": 100, "items": "7"}, {"min": 50}]}]
         got = est.samples_of(rows)
         self.assertEqual(got, [{"project": "p", "size": "L", "min": 100.0, "kind": "ac", "items": 7, "est": None}])
+
+    def test_old_rows_still_plan_and_report(self):
+        """AC-6: rows from before kinds, estimates, phases and states still load,
+        and --accuracy and runs-summary.py keep working."""
+        store = tempfile.mkdtemp()
+        row = {"project": "legacy", "session": "s1", "slug": "s1", "start": "2026-10-01T10:00:00Z", "usd": 12.5, "min_wall": 300,
+               "min_user_wait": 20, "min_slowest_worker": 120, "min_synthesis": 50, "min_rest": 30, "workers": 2,
+               "units_reviewed": 2, "first_review_high_medium": 1, "fix_merge_commits": 0,
+               "mtok_w1h_subagents": 1.0, "turn_budget_hit": [], "mode": "Mode: lane (≈200 min; lane ≈200 min)",
+               "unit_minutes": [{"id": 1, "size": "M", "min": 120, "items": 30}, {"id": 2, "size": "S", "min": 50}]}
+        old = [row, dict(row, session="s2", slug="s2", unit_minutes=None), "{broken json"]
+        write_jsonl(os.path.join(store, "runs.jsonl"), old)
+        env = dict(os.environ, BMAD_RUNS_DIR=store)
+        for script, args in (("plan-waves.py", ["--accuracy"]), ("plan-waves.py", ["--accuracy", "--project", "legacy"]),
+                             ("runs-summary.py", [])):
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args],
+                               capture_output=True, text=True, encoding="utf-8", env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            if script == "plan-waves.py":
+                self.assertIn("Accuracy over 2 unit(s)", r.stdout)
+                self.assertIn("legacy: needs 5 units", r.stdout)
+        root = os.path.join(store, "legacy")
+        os.makedirs(root)
+        _, saved, _ = plan_script(store, root, [unit(1, items=30)])
+        self.assertEqual(saved["confidence"]["measured"], 2)
 
     def test_cost_report_records_the_state_the_run_was_planned_in(self):
         cost = load("cost_report_state", "cost-report.py")
