@@ -178,7 +178,7 @@ class FixedCost(unittest.TestCase):
 
     def test_the_measured_fixed_cost_is_the_minutes_before_the_first_item(self):
         model = est.calibration("p", [], fixed=60)
-        self.assertEqual(est.unit_minutes(unit(1, items=5), model), round(60 + 5 * model["per_item"]))
+        self.assertEqual(est.unit_minutes(unit(1, items=5), model), round(60 + 5 * est.KIND_RATE["ac"]))
 
     def test_plan_waves_reads_the_fixed_cost_from_the_event_log(self):
         store = tempfile.mkdtemp()
@@ -188,7 +188,72 @@ class FixedCost(unittest.TestCase):
             self.ev("bg:install", "x", 20, cwd=root), self.ev("heavy", "npm test", 10, cwd=root)])
         out, saved, _ = plan_script(store, root, [unit(1, items=10)])
         self.assertIn("before the first item 60 (measured", out)
-        self.assertEqual(saved["unit_estimates"]["1"]["p50"], round(60 + 10 * est.PER_ITEM))
+        self.assertEqual(saved["unit_estimates"]["1"]["p50"], round(60 + 10 * est.KIND_RATE["ac"]))
+
+
+def events_for(root, install, suite):
+    """Heavy-command log lines that measure <root>'s fixed cost."""
+    return [{"tool": "bg:install", "cmd": "bash install-deps.sh", "sec": install * 60, "rc": 0, "cwd": root},
+            {"tool": "heavy", "cmd": "npm test", "sec": suite * 60, "rc": 0, "cwd": root}]
+
+
+class ItemKinds(unittest.TestCase):
+    def test_the_worked_example_learns_within_three_units(self):
+        """AC-2: 5 ACs, about 60 min of fixed cost and 15 min per AC take 135 min;
+        the old model said 51 and, clamped at 8 min per item, stayed near 80."""
+        store = tempfile.mkdtemp()
+        root = os.path.join(store, "feature-app")
+        os.makedirs(root)
+        install, suite = 20, (60 - 20 - est.PLAN_MIN) / est.VERIFY_ROUNDS   # a fixed cost of 60
+        write_jsonl(os.path.join(store, "events.jsonl"), events_for(root, install, suite))
+        write_jsonl(os.path.join(store, "runs.jsonl"), [
+            dict(measured("feature-app", *[("M", 135, 5, 51)] * 3), unit_minutes=[
+                {"id": i, "size": "M", "min": 135, "items": 5, "est": 51, "kind": "ac"} for i in (1, 2, 3)])])
+        out, saved, _ = plan_script(store, root, [unit(1, items=5, kind="ac")])
+        p50 = saved["unit_estimates"]["1"]["p50"]
+        self.assertLessEqual(abs(p50 - 135) / 135, 0.25, out)
+        self.assertEqual(saved["confidence"]["state"], "warming")
+
+    def test_each_kind_has_its_own_rate(self):
+        rows = [{"project": "p", "unit_minutes": [{"id": i, "size": "M", "min": 52, "items": 10, "kind": "finding"}
+                                                  for i in range(6)]}]
+        model = est.calibration("p", rows)
+        self.assertLess(model["rate"]["finding"], est.KIND_RATE["finding"])          # learned: 2.2 -> faster
+        self.assertEqual(model["rate"]["ac"], est.KIND_RATE["ac"])                   # untouched by findings
+        self.assertEqual(model["rate_source"]["ac"], "default")
+        self.assertGreater(est.unit_minutes(unit(1, items=10, kind="ac"), model),
+                           est.unit_minutes(unit(1, items=10, kind="finding"), model))
+
+    def test_a_learned_rate_is_not_clamped_at_eight_minutes(self):
+        rows = [{"project": "p", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 15 * 10, "items": 10,
+                                                   "kind": "finding"} for i in range(10)]}]
+        self.assertGreater(est.calibration("p", rows)["rate"]["finding"], 8.0)
+
+    def test_an_unknown_or_missing_kind_is_the_default(self):
+        for u in ({}, {"kind": None}, {"kind": "change"}, {"kind": 7}, {"kind": " Bug "}):
+            self.assertEqual(est.kind_of(u), "bug" if u.get("kind") == " Bug " else est.DEFAULT_KIND, u)
+
+    def test_a_plan_without_kinds_still_plans_with_the_kind_defaulted(self):
+        """AC-5."""
+        store = tempfile.mkdtemp()
+        out, saved, _ = plan_script(store, store, [unit(1, items=4), {"id": "2", "title": "old", "size": "s"}])
+        self.assertEqual([u["kind"] for u in saved["units"]], [est.DEFAULT_KIND] * 2)
+        self.assertEqual(saved["unit_estimates"]["1"]["p50"], round(est.BASE_ITEMS + 4 * est.KIND_RATE["ac"]))
+        self.assertEqual(sum(line.startswith("Mode: ") for line in out.splitlines()), 1)
+
+    def test_cost_report_keeps_each_units_kind(self):
+        cost = load("cost_report_kind", "cost-report.py")
+        run_dir = load("run_dir_kind", "run_dir.py")
+        store = tempfile.mkdtemp()
+        root = os.path.join(tempfile.mkdtemp(), "my-repo")
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": store}):
+            folder = run_dir.run_dir(root, "s1", create=True)
+            with open(os.path.join(folder, "s1-plan.json"), "w", encoding="utf-8") as f:
+                json.dump({"units": [unit(1, items=3, kind="bug"), unit(2)]}, f)
+            got = cost.unit_minutes({"worker_spans": [{"unit": 1, "start": "a", "min": 90},
+                                                      {"unit": 2, "start": "b", "min": 40}]}, "s1", root)
+        self.assertEqual(got, [{"id": 1, "size": "M", "min": 90, "items": 3, "kind": "bug"},
+                               {"id": 2, "size": "M", "min": 40}])
 
 
 class OldRows(unittest.TestCase):
@@ -197,7 +262,7 @@ class OldRows(unittest.TestCase):
             1, {"size": "M", "min": "abc"}, {"size": "M", "min": 0}, {"size": "M", "min": -5},
             {"size": "XL", "min": 100, "items": "7"}, {"min": 50}]}]
         got = est.samples_of(rows)
-        self.assertEqual(got, [{"project": "p", "size": "L", "min": 100.0, "items": 7, "est": None}])
+        self.assertEqual(got, [{"project": "p", "size": "L", "min": 100.0, "kind": "ac", "items": 7, "est": None}])
 
     def test_cost_report_records_the_state_the_run_was_planned_in(self):
         cost = load("cost_report_state", "cost-report.py")

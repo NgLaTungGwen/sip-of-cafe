@@ -1035,6 +1035,7 @@ def unit_minutes(row, slug, root):
         return None
     size = {u["id"]: u.get("size") for u in plan.get("units", [])}
     items = {u["id"]: u.get("items") for u in plan.get("units", [])}
+    kinds = {u["id"]: u.get("kind") for u in plan.get("units", [])}
     est = plan.get("unit_estimates") or {}
     by_unit = {}
     for s in sorted(row.get("worker_spans", []), key=lambda s: s["start"]):
@@ -1047,6 +1048,8 @@ def unit_minutes(row, slug, root):
             # What plan-waves.py expected, so --accuracy can compare it.
             if items.get(unit):
                 by_unit[unit]["items"] = items[unit]
+            if kinds.get(unit):
+                by_unit[unit]["kind"] = kinds[unit]
             if (est.get(str(unit)) or {}).get("p50"):
                 by_unit[unit]["est"] = est[str(unit)]["p50"]
     return [by_unit[k] for k in sorted(by_unit)] or None

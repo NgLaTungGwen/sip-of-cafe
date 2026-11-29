@@ -14,7 +14,12 @@ DEFAULT = {"S": 50, "M": 100, "L": 160}
 SPREAD_CAP = 5.0     # the most a p80 factor may be (lane runs measured 4.75x on 2026-11-15)
 K = 3                # recorded runs count against this many prior ones
 BASE_ITEMS = 40      # minutes before the first item (worktree, install, spec, plan)
-PER_ITEM = 2.2      # minutes per item (sonar-zero-5: 21 -> 85 min, 46 -> 140 min)
+# Prior minutes per item, by the kind of item a unit has. Recorded units of the
+# kind replace them; only "finding" is measured (sonar-zero-5: 21 -> 85 min,
+# 46 -> 140 min), the others are first guesses (RATIONALE.md).
+KIND_RATE = {"finding": 2.2, "ac": 10.0, "bug": 8.0, "refactor": 5.0}
+DEFAULT_KIND = "ac"  # a unit or recorded unit with no kind: a feature or change, delivering ACs
+RATE_FLOOR = 0.5     # the fewest minutes per item, however fast the recorded units were
 BIG_FILE = 2500      # lines
 BIG_FILE_MIN = 30    # minutes per 1000 lines over BIG_FILE (6500 lines -> 315 min at 64 items)
 SPREAD = 1.6         # p80 / p50 until there are measured units
@@ -66,7 +71,7 @@ def samples_of(rows):
                 continue
             size, minutes = size_key(u), number(u.get("min"))
             if size in DEFAULT and minutes:
-                out.append({"project": r.get("project"), "size": size, "min": minutes,
+                out.append({"project": r.get("project"), "size": size, "min": minutes, "kind": kind_of(u),
                             "items": int(number(u.get("items")) or 0), "est": number(u.get("est"))})
     return out
 
@@ -170,10 +175,17 @@ def quantile(values, q):
     return s[max(math.ceil(q * len(s)) - 1, 0)]
 
 
+def kind_of(u):
+    """The kind of a unit's items: finding, ac, bug or refactor (DEFAULT_KIND
+    when it has none or another)."""
+    k = str(u.get("kind") or "").strip().lower()
+    return k if k in KIND_RATE else DEFAULT_KIND
+
+
 def calibration(project=None, rows=None, fixed=None):
     """The model of unit minutes: size minutes, the minutes before the first
-    item (the measured fixed cost when there is one), minutes per item,
-    p80/p50 and the project's confidence state."""
+    item (the measured fixed cost when there is one), minutes per item of
+    each kind, p80/p50 and the project's confidence state."""
     samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
     mine = [s for s in samples if project and s["project"] == project]
     base = fixed or BASE_ITEMS
@@ -184,10 +196,13 @@ def calibration(project=None, rows=None, fixed=None):
         size[name] = round(blend(blend(default, g), p))
         source[name] = "default" if not g else f"measured n={len(g)}" + (f", {len(p)} in {project}" if p else "")
 
-    def rates(group):
-        return [(s["min"] - base) / s["items"] for s in group if s["items"] and s["min"] > base + 10]
-    g, p = rates(samples), rates(mine)
-    per_item = min(max(blend(blend(PER_ITEM, g), p), 0.5), 8.0)
+    def rates(group, kind):
+        return [(s["min"] - base) / s["items"] for s in group if s["items"] and s["kind"] == kind]
+    rate, rate_source = {}, {}
+    for kind, prior in KIND_RATE.items():
+        g, p = rates(samples, kind), rates(mine, kind)
+        rate[kind] = max(blend(blend(prior, g), p), RATE_FLOOR)
+        rate_source[kind] = f"measured n={len(g)}" if g else "default"
     ratios = []
     for name in DEFAULT:
         got = [s["min"] for s in samples if s["size"] == name]
@@ -199,8 +214,8 @@ def calibration(project=None, rows=None, fixed=None):
     if state != "cold" and len(ratios) >= 5:
         q = min(max(quantile(ratios, 0.8), 1.2), SPREAD_CAP)
         spread = (len(ratios) * q + K * SPREAD) / (len(ratios) + K)
-    return {"size": size, "source": source, "base": base, "per_item": per_item,
-            "per_item_source": f"measured n={len(g)}" if g else "default", "spread": round(spread, 2),
+    return {"size": size, "source": source, "base": base, "rate": rate, "rate_source": rate_source,
+            "spread": round(spread, 2),
             "units": len(samples), "state": state, "measured": len(mine)}
 
 
@@ -218,7 +233,7 @@ def unit_minutes(u, model, root=None):
     items = u.get("items") or 0
     if items <= 0:
         return model["size"][size_key(u)]
-    t = model["base"] + model["per_item"] * items
+    t = model["base"] + model["rate"][kind_of(u)] * items
     if root:
         for f in u.get("files") or []:
             n = file_lines(root, f)

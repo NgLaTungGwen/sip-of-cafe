@@ -150,14 +150,14 @@ class PlanEstimates(unittest.TestCase):
     def test_items_drive_the_minutes_and_size_is_the_fallback(self):
         m = self.model()
         self.assertEqual(est.unit_minutes(unit(1, "S"), m), 50)
-        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=21), m), 86)   # 21 findings: 85 min
-        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=46), m), 141)  # 46 findings: 140 min
+        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=21, kind="finding"), m), 86)   # 85 min
+        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=46, kind="finding"), m), 141)  # 140 min
 
     def test_a_huge_file_adds_minutes(self):
         d = tempfile.mkdtemp()
         with open(os.path.join(d, "route.ts"), "w") as f:
             f.write("x\n" * 6500)
-        u = dict(unit(7, "L"), items=64, files=["route.ts"])
+        u = dict(unit(7, "L"), items=64, kind="finding", files=["route.ts"])
         self.assertAlmostEqual(est.unit_minutes(u, self.model(), d), 315, delta=20)  # measured: 315
 
     def test_one_measurement_already_moves_the_estimate(self):
@@ -174,9 +174,9 @@ class PlanEstimates(unittest.TestCase):
         self.assertGreater(a["size"]["M"], b["size"]["M"])
 
     def test_minutes_per_item_are_learned(self):
-        rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 5 * 20, "items": 20}
-                                                   for i in range(1, 6)]}]
-        self.assertGreater(self.model(rows)["per_item"], est.PER_ITEM)
+        rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 5 * 20, "items": 20,
+                                                    "kind": "finding"} for i in range(1, 6)]}]
+        self.assertGreater(est.calibration("a", rows)["rate"]["finding"], est.KIND_RATE["finding"])
 
     def test_the_spread_is_a_default_until_there_are_measurements(self):
         self.assertEqual(self.model()["spread"], est.COLD_SPREAD)  # nothing measured: cold
@@ -4007,6 +4007,21 @@ class Intake(unittest.TestCase):
         self.assertEqual(sum(" U2 " in ln for ln in lines), 15)
         self.assertEqual(sum(" U3 " in ln for ln in lines), 15)
         self.assertFalse(os.path.exists(f + ".lock"))
+
+    def test_to_plan_carries_a_units_kind_line(self):
+        path = self.new()
+        self.fill(path, Units=FILLED_INTAKE["Units"].replace("  kind change\n", "  kind finding\n"))
+        plan = os.path.join(self.runs, "demo-plan.json")
+        with open(plan, "w", encoding="utf-8") as f:   # an earlier kind of a unit whose line is gone
+            json.dump({"units": [{"id": "2", "kind": "bug"}]}, f)
+        self.assertEqual(self.run_intake("to-plan", path, plan).returncode, 0)
+        u1, u2 = json.load(open(plan, encoding="utf-8"))["units"]
+        self.assertEqual(u1["kind"], "finding")
+        self.assertNotIn("kind", u2)
+        # "kind change" (or none) is not an estimator kind: plan-waves.py defaults it.
+        self.fill(path)
+        self.run_intake("to-plan", path, plan)
+        self.assertNotIn("kind", json.load(open(plan, encoding="utf-8"))["units"][0])
 
     def test_to_plan_feeds_plan_waves_and_prints_set_mode(self):
         path = self.ready()

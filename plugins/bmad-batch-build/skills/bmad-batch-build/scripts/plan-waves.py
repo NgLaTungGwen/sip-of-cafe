@@ -23,7 +23,8 @@ it), a **Set mode:** line follows the Mode line: the intake.py set-mode
 command, ready to paste, with the reason for the mode.
 
 A unit may also carry "items", the number of separate things it must fix or
-build (findings, work items, acceptance criteria), and "files", the source
+build, "kind", what those items are (finding, ac, bug or refactor; ac when
+missing, and written back), and "files", the source
 files those items are in, relative to --root. They feed the time estimate, the
 split check and the same-file check below.
 
@@ -75,7 +76,8 @@ and at least 1; the plan's "parallel cap" line says which limit applied.
 
 Unit minutes. With "items", a unit takes its project's fixed cost (40 min
 until estimate.py measures it from the repository's installs and test runs in
-events.jsonl) plus 2.2 min per item, plus 30 min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
+events.jsonl) plus its kind's minutes per item (finding 2.2, ac 10, bug 8,
+refactor 5 until measured), plus 30 min per 1000 lines of every file over 2500 lines (sonar-zero-5, 2026-11-07:
 units of 21 to 46 findings took 85 to 140 min; one with 64 findings and a
 6500-line file took 315). Without items, its size: S 50, M 100, L 160. Every
 number is blended with recorded runs (~/.claude/bmad-batch-runs/runs.jsonl,
@@ -154,7 +156,7 @@ import statistics
 import sys
 
 from estimate import (COLD_UNITS, DEFAULT, SPREAD_CAP, calibration, command_minutes, file_lines, fixed_cost,
-                      is_suite, quantile, read_jsonl, read_profile, samples_of, size_key, unit_minutes)
+                      is_suite, kind_of, quantile, read_jsonl, read_profile, samples_of, size_key, unit_minutes)
 
 WARM = 10        # saved per lane unit after the first
 MERGE = 50       # a parallel wave's merge and verify
@@ -666,8 +668,9 @@ def accuracy(project=None, rows=None):
 def normalize(units):
     """Accepts the plan intake.py to-plan writes as well as the older one, in
     place: ids "1" (or "U1") become 1, depends_on [{"id": "1", "reason": ".."}]
-    becomes [1] with the reasons joined into "reason", and an XL unit is
-    scheduled as L (it gets a Split line). Other keys, such as "risk" and
+    becomes [1] with the reasons joined into "reason", an XL unit is
+    scheduled as L (it gets a Split line), and a unit without a known "kind"
+    gets the default one (estimate.kind_of). Other keys, such as "risk" and
     "acs", pass through untouched."""
     def as_id(v):
         if isinstance(v, dict):
@@ -687,6 +690,7 @@ def normalize(units):
             u["reason"] = "; ".join(why)
         size = str(u.get("size") or "M").upper()
         u["size"] = size
+        u["kind"] = kind_of(u)
     return units
 
 
@@ -779,8 +783,10 @@ def main(args):
     for i, w in enumerate(result["waves"], 1):
         print(f"wave {i}: units {', '.join(map(str, w['units']))} — {w['run']}, ≈{w['minutes']} min")
     print("unit minutes: " + ", ".join(f"{s} {model['size'][s]} ({model['source'][s]})" for s in DEFAULT)
-          + f"; before the first item {model['base']} ({fixed_src}); per item {model['per_item']:.1f} "
-          f"({model['per_item_source']}); p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
+          + f"; before the first item {model['base']} ({fixed_src}); per item "
+          + ", ".join(f"{k} {model['rate'][k]:.1f} ({model['rate_source'][k]})"
+                      for k in sorted({u["kind"] for u in units}))
+          + f"; p80 factor {spread} ({spread_src}); synthesis of a lane ≈{synth} min")
     print(f"estimate state: {state} ({model['measured']} unit(s) measured in {project or 'no project'})"
           + ("; budgets are only notes, no unit is cut" if not cut else ""))
     print("estimates: " + ", ".join(f"unit {u['id']} ≈{t[u['id']]} min (budget {budgets[u['id']]})" for u in units))

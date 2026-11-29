@@ -427,10 +427,12 @@ For every unit, write:
 - a branch, `<run branch>-<n>`, used when the unit runs in a parallel
   wave; a unit in a lane wave works on the run's branch
 - `--apps`, if the unit touches `apps/`
-- its kind: `bug` when it fixes behaviour that is wrong now, otherwise
-  `change`. A bug unit's block has the indented line `kind bug`, says what
-  happens now and what should happen, and ends with an **Unchanged
-  behaviour** list: what nearby must keep working as it does. The worker
+- its kind, as the indented line `kind <kind>`: `bug` when it fixes
+  behaviour that is wrong now, `finding` when its items are findings of a
+  scanner or a review, `refactor`, or `ac` (a feature or change, the
+  default). Each kind has its own minutes per item in the estimate. A bug
+  unit's block says what happens now and what should happen, and ends with
+  an **Unchanged behaviour** list: what nearby must keep working as it does. The worker
   reproduces the bug before fixing it, and the gate (`--bug`) rejects the unit
   without that reproduction.
 - its ticket
