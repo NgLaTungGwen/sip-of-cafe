@@ -37,6 +37,7 @@ def load(name, file):
 
 
 waves = load("plan_waves", "plan-waves.py")
+est = load("estimate", "estimate.py")
 straggler = load("straggler", "straggler.py")
 journal = load("journal", "journal.py")
 log_event = load("log_event", "log-event.py")
@@ -144,20 +145,20 @@ class PlanEstimates(unittest.TestCase):
     took 315 min, and nothing in the plan could say so."""
 
     def model(self, rows=()):
-        return waves.calibration(rows=list(rows))
+        return est.calibration(rows=list(rows))
 
     def test_items_drive_the_minutes_and_size_is_the_fallback(self):
         m = self.model()
-        self.assertEqual(waves.unit_minutes(unit(1, "S"), m), 50)
-        self.assertEqual(waves.unit_minutes(dict(unit(1, "S"), items=21), m), 86)   # 21 findings: 85 min
-        self.assertEqual(waves.unit_minutes(dict(unit(1, "S"), items=46), m), 141)  # 46 findings: 140 min
+        self.assertEqual(est.unit_minutes(unit(1, "S"), m), 50)
+        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=21), m), 86)   # 21 findings: 85 min
+        self.assertEqual(est.unit_minutes(dict(unit(1, "S"), items=46), m), 141)  # 46 findings: 140 min
 
     def test_a_huge_file_adds_minutes(self):
         d = tempfile.mkdtemp()
         with open(os.path.join(d, "route.ts"), "w") as f:
             f.write("x\n" * 6500)
         u = dict(unit(7, "L"), items=64, files=["route.ts"])
-        self.assertAlmostEqual(waves.unit_minutes(u, self.model(), d), 315, delta=20)  # measured: 315
+        self.assertAlmostEqual(est.unit_minutes(u, self.model(), d), 315, delta=20)  # measured: 315
 
     def test_one_measurement_already_moves_the_estimate(self):
         rows = [{"project": "a", "unit_minutes": [{"id": 1, "size": "M", "min": 300}]}]
@@ -169,19 +170,19 @@ class PlanEstimates(unittest.TestCase):
     def test_a_projects_own_runs_count_on_top_of_all_runs(self):
         rows = [{"project": "big", "unit_minutes": [{"id": i, "size": "M", "min": 300}]} for i in range(3)] + \
                [{"project": "small", "unit_minutes": [{"id": 9, "size": "M", "min": 40}]}]
-        a, b = waves.calibration("big", rows), waves.calibration("small", rows)
+        a, b = est.calibration("big", rows), est.calibration("small", rows)
         self.assertGreater(a["size"]["M"], b["size"]["M"])
 
     def test_minutes_per_item_are_learned(self):
         rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "L", "min": 40 + 5 * 20, "items": 20}
                                                    for i in range(1, 6)]}]
-        self.assertGreater(self.model(rows)["per_item"], waves.PER_ITEM)
+        self.assertGreater(self.model(rows)["per_item"], est.PER_ITEM)
 
     def test_the_spread_is_a_default_until_there_are_measurements(self):
-        self.assertEqual(self.model()["spread"], waves.SPREAD)
+        self.assertEqual(self.model()["spread"], est.SPREAD)
         rows = [{"project": "a", "unit_minutes": [{"id": i, "size": "M", "min": m} for i, m in
                                                    enumerate([100, 100, 100, 100, 100, 400, 400, 400], 1)]}]
-        self.assertGreater(self.model(rows)["spread"], waves.SPREAD)
+        self.assertGreater(self.model(rows)["spread"], est.SPREAD)
 
     def test_a_budget_is_twice_the_estimate_and_at_least_an_hour_over(self):
         self.assertEqual((waves.budget(200), waves.budget(20)), (400, 80))
@@ -4047,7 +4048,7 @@ class Intake(unittest.TestCase):
                                  {"id": 2, "title": "b", "size": "S", "depends_on": [1], "reason": "old"}])
         self.assertEqual([(u["id"], u["size"], u["depends_on"]) for u in units], [(1, "XL", []), (2, "S", [1])])
         self.assertEqual(units[1]["reason"], "old")
-        self.assertEqual(waves.unit_minutes(units[0], waves.calibration(rows=[])), 160)
+        self.assertEqual(est.unit_minutes(units[0], est.calibration(rows=[])), 160)
         self.assertTrue(any("XL" in s for s in waves.too_big(units)))
 
     def test_scenarios_come_only_from_the_scenario_writer(self):
