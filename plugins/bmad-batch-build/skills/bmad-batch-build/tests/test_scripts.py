@@ -448,6 +448,19 @@ class Journal(unittest.TestCase):
         self.assertEqual(j["timeline"][0]["result"], "STATUS done")
         self.assertIn("Interfere With Workloads", journal.markdown(j))
 
+    def test_synthesis_escapes_are_gate_escapes(self):
+        # The escapes synthesis recorded are what the unit gate let through.
+        runs = os.path.join(self.dir, "runs")
+        d = os.path.join(runs, "runs", "repo", "run")
+        os.makedirs(d)
+        with open(os.path.join(d, "run-scenarios.json"), "w", encoding="utf-8") as f:
+            json.dump({"escapes": [{"unit": "U2", "what": "own typecheck broke"}, "bare text"]}, f)
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": runs}):
+            j = journal.build(self.session, "run", "D:/repo", self.store)
+        got = [(it["who"], it["detail"]) for it in j["items"] if it["bucket"] == "gate_escape"]
+        self.assertEqual(got, [("unit U2", "own typecheck broke"), ("unit ?", "bare text")])
+        self.assertIn("Defects the unit gate let through", journal.markdown(j))
+
     def test_missing_reply(self):
         sub = os.path.join(self.dir, "s1", "subagents", "agent-aw1.jsonl")
         lines = open(sub, encoding="utf-8").read().splitlines()[:-1]

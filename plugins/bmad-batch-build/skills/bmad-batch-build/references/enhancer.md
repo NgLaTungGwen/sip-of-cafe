@@ -66,6 +66,9 @@ Self-test roots: <roots>
      problem seen in 2 or more runs. Add the smallest rule that prevents it,
      in the file the affected agent actually reads, where the related rule is.
    - Never relax a gate, a review or a check to make a problem go away.
+   - A `gate_escape` (a defect in a unit's own files that its gate passed)
+     that recurs is a gap in the gate: prefer a check in
+     `scripts/gate_quality.py` that would have stopped it.
    - If nothing qualifies, skip to step 6 with ENHANCE: none.
 
 4. Make the change in <skillsrc> with the Write or Edit tool. For a script
