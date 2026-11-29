@@ -133,12 +133,14 @@ mechanical repairs:
 - `MIGRATIONS ok`, or the numbers that collide and the files added since
   `origin/<base>`. Renumber the later units' files so the sequence is strictly
   increasing, and fix any references to them.
-- `CONTRACTS`: if `packages/contracts/src` changed, it ran
-  `node apps/scripts/sync-contracts.mjs` and committed the result. If it says
-  `sync failed`, find out why.
-- `DEPS`: it reinstalled only what a merged lockfile changed. Never hand-merge
-  `package-lock.json` or `apps/bun.lock`; regenerate a conflicted one with
-  `npm install`, or `bun install` in `apps/`.
+- `HOTSPOTS changed: <globs>`: the run changed a single-owner hotspot (a
+  shared package, a migrations folder; the profile's `hotspots`). Its
+  prebuild step re-ran below (`AFTER_MERGE`) and verify runs every check, so
+  its dependents get rebuilt and typechecked against it; a failure there is
+  the hotspot owner's change to fix. `HOTSPOTS unchanged` needs nothing.
+- `DEPS`: it reinstalled only the install steps whose lockfile or manifest a
+  merge changed. Never hand-merge a lockfile; regenerate a conflicted one
+  with that folder's install command (`profile.py show "<root>"`).
 - `AFTER_MERGE <dir>: <cmd>`: the profile's prebuild and code generation
   steps, run after the reinstall: `ok`, `changed files, committed`,
   `skipped (...)` when none of the step's `when_changed` paths and no
@@ -161,12 +163,10 @@ Commit each repair as its own `fix(merge): ...` commit.
 
 ## 3. Verify
 
-`verify.sh` runs build + typecheck, the test suite, the `apps/` typecheck, lint and
-test suite (`bun run test` when `apps/package.json` has a test script, otherwise
-`bun test`; installing `apps/` first when it has no `node_modules`), and the
-`infra/` typecheck at the same time; in a project with a profile
-(`.claude/bmad-batch-project.json`) it runs the profile's checks instead and
-ignores `--apps` and `--infra`. Either way it also runs the count ratchets the
+`verify.sh` runs the project profile's checks (`.claude/bmad-batch-project.json`;
+with no profile, the ones `profile.py detect` would write) at the same time,
+plus its full suite as `suite` and each other package's suite as
+`<dir>-suite` unless a check already runs them. It also runs the count ratchets the
 PR pipeline enforces, with the pipeline's caps (`ratchet-<variable>.rc`, from
 `ci-ratchets.py`), and exits 1 when any check fails, so `bg.sh wait` prints
 `failed` and the rc lines. `heavy.sh` holds it until the machine has
@@ -175,13 +175,12 @@ instead of crashing it.
 
 It runs only what the branch changed. It reads
 `git diff --name-only` against the merge base with the base branch and keeps
-the checks whose dir has a code change: the root checks for anything outside
-`apps/` and `infra/`, the `apps/` checks for `apps/`, the `infra/` checks for
-`infra/`, with or without `--apps` and `--infra`. A change to docs, pipeline
+the checks whose dir has a code change (a check in `.` for any change). A change to docs, pipeline
 YAML or scripts only runs no check (ratchets still run when YAML changed). A
 path in `affected.py`'s `FORCE_FULL` list (migrations, test setup, vitest or
 tsconfig config, a package.json or lockfile, the profile) or in the profile's
-`hotspots.force_full` (`profile.py hotspots "<root>" force_full`) runs everything, and so does `--full`. The units ran only their
+`hotspots.force_full` (`profile.py hotspots "<root>" force_full`) runs
+everything, and so does `--full`. The units ran only their
 affected tests, so this is where the full suite runs once for the run. The
 output's second block prints each check as `run` or `skip` with the reason;
 copy the skipped ones into `VERIFY:` as `skipped (<reason>)`. When the project
@@ -209,11 +208,10 @@ didn't return 0.
 `<git dir>/bmad/verify/<HEAD^{tree}>/`; a verify of the same clean tree
 reuses it (`cached: <check>`) and runs only what failed or never ran. A fix
 commit makes a new tree, so after it the checks the diff selects run again.
-While fixing, re-run only what failed: the failing test files
-(`cd api && npx vitest run <files>`; in `apps/`, `cd apps && bunx vitest run <files>`
-when `apps/package.json` declares vitest, `cd apps && bun run test <files>` when it
-has a test script, and `cd apps && bun test <files>` only when it has neither),
-or the one check, `verify.sh '<iwt>' --only <check>` the same way as above.
+While fixing, re-run only what failed: the failing test files, with the
+profile's `targeted.test` in its `targeted.dir`, or for files in one of its
+`other_packages`, that package's own `test` in its dir (`profile.py show
+"<root>"` lists both), or the one check, `verify.sh '<iwt>' --only <check>` the same way as above.
 Then run the verify above once more after the last fix, before the PR; with
 nothing committed since the last green verify, it is all cache hits and takes
 seconds, so don't skip it. Anything that may take over 10 minutes goes through `bg.sh`

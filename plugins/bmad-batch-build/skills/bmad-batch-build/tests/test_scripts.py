@@ -712,18 +712,25 @@ class PrepareWorktree(unittest.TestCase):
         root = tempfile.mkdtemp().replace("\\", "/")
         os.makedirs(os.path.join(root, "_bmad", "custom"))
         os.makedirs(os.path.join(root, ".claude", "skills"))
+        # The commands come from what detect finds (no layout is assumed): a
+        # vitest package at the root, or a workspace whose api/ member has it.
+        vitest = '{"scripts": {"test": "vitest run", "typecheck": "tsc"}, "devDependencies": {"vitest": "2"}}'
         if with_api:
             os.makedirs(os.path.join(root, "api"))
-            open(os.path.join(root, "api", "package.json"), "w").close()
+            with open(os.path.join(root, "api", "package.json"), "w") as f:
+                f.write(vitest)
         if with_apps:
             os.makedirs(os.path.join(root, "apps"))
             with open(os.path.join(root, "apps", "package.json"), "w") as f:
-                f.write(apps_pkg)
+                f.write(apps_pkg or '{"scripts": {"typecheck": "tsc"}}')
             open(os.path.join(root, "apps", "bun.lock"), "w").close()
-        open(os.path.join(root, "package.json"), "w").close()
+        with open(os.path.join(root, "package.json"), "w") as f:
+            f.write('{"workspaces": ["api"], "scripts": {"test": "npm -w api test"}}' if with_api else vitest)
+        with open(os.path.join(root, "package-lock.json"), "w") as f:
+            f.write("{}")
         git = ["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(["git", "init", "-q", root], check=True)
-        subprocess.run(git + ["add", "package.json"] + (["api"] if with_api else [])
+        subprocess.run(git + ["add", "package.json", "package-lock.json"] + (["api"] if with_api else [])
                        + (["apps"] if with_apps else []), check=True)
         subprocess.run(git + ["commit", "-q", "-m", "init"], check=True)
         if profile is not None:
@@ -751,7 +758,8 @@ class PrepareWorktree(unittest.TestCase):
 
     def test_handoff_checks_apps_files_with_bun_inside_apps(self):
         # The handoff named only api/ and npx vitest, so apps units had to
-        # rewrite it (sonar-zero-4 unit 2, intake-toolchain-ux u1).
+        # rewrite it (sonar-zero-4 unit 2, intake-toolchain-ux u1). apps/ is a
+        # bun package beside the workspace (other_packages): its own commands.
         wt, toml = self.pinned(with_api=True, with_apps=True)
         self.assertIn("cd " + wt + "/apps && bun test <files>", toml)
         self.assertIn("cd " + wt + "/apps && bun run typecheck", toml)
@@ -784,7 +792,7 @@ class PrepareWorktree(unittest.TestCase):
         self.assertIn("cd " + wt + "/apps && bun run test <files>", toml)
         self.assertNotIn("bun test <files>", toml)
 
-    def test_a_profile_with_commands_gets_no_apps_clause(self):
+    def test_a_profile_without_other_packages_gets_no_apps_clause(self):
         # The profile already names where and how apps/ is checked.
         prof = {"base": "main", "install": [], "checks": [],
                 "suite": {"dir": "apps", "cmd": "bun run test"},
@@ -3371,14 +3379,14 @@ class Affected(unittest.TestCase):
         self.assertEqual(self.picked(["README.md", "packages/shared/a.ts"], force=["packages/shared/**"]),
                          ("full", everything))
         self.assertEqual(self.picked(["README.md"], full=True), ("full", everything))
-        # No diff to read: as before, apps/ only with --apps.
-        self.assertEqual(self.picked(None), ("nodiff", ["build-typecheck", "test", "ratchet-x"]))
-        self.assertEqual(self.picked(None, flags=["apps"]), ("nodiff", everything))
+        # No diff to read: everything (no folder is special).
+        self.assertEqual(self.picked(None), ("nodiff", everything))
 
     def workspaces(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
-        files = {"package.json": "{}", "api/package.json": '{"devDependencies": {"vitest": "2"}}',
+        files = {"package.json": '{"scripts": {"test": "npm -w api test"}}', "package-lock.json": "{}",
+                 "api/package.json": '{"devDependencies": {"vitest": "2"}}',
                  "api/src/a.ts": "", "apps/package.json": '{"devDependencies": {"vitest": "2"}}', "apps/bun.lock": "", "apps/src/b.ts": "",
                  "apps/src/b.test.ts": "", "apps/src/__tests__/b.spec.tsx": "", "apps/src/c.ts": "",
                  "lib/package.json": "{}", "lib/x.ts": ""}
@@ -3400,7 +3408,8 @@ class Affected(unittest.TestCase):
 
     def test_a_force_full_path_or_an_unknown_runner_runs_the_full_suite(self):
         root = self.workspaces()
-        full = [("RUN", ".", "npm test"), ("RUN", "apps", "bun run test")]
+        # The suite detect drafts, and apps/'s own (a bun package the root never reaches).
+        full = [("RUN", ".", "npm run test"), ("RUN", "apps", "bun run test")]
         out = affected.tests(root, "abc123", ["api/src/a.ts", "packages/shared/index.ts"], force=["packages/shared/**"])
         self.assertEqual([o[:3] for o in out], full)
         self.assertIn("packages/shared/index.ts", out[0][3])

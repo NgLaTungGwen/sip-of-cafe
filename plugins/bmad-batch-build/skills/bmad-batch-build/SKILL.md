@@ -41,7 +41,7 @@ Two rules shape the flow, because most of a run is waiting:
   (small context, cheap tokens) does the waiting for the install, and you keep
   your own context thin: you never read product code, `Explore` maps it.
 - **Scripts do the mechanical work.** Installs, merges, migration and
-  contracts checks, the gate and the ticket links are scripts, so the
+  hotspot checks, the gate and the ticket links are scripts, so the
   agents spend their turns on judgment: planning, review triage, conflicts and
   failures.
 

@@ -5,10 +5,10 @@ usage: python profile.py detect <root> [--write]   draft a profile from the file
        python profile.py check  <root>             "PROFILE ok|stale|unconfirmed|none ..."
        python profile.py show   <root>             summary for the approval table
        python profile.py confirm <root>            mark it confirmed (after approval)
-       python profile.py get <root or worktree> <key>
+       python profile.py get <root or worktree> <key> [--detect]
        python profile.py branch <root> <type> <slug>   the run's branch name, from branch_pattern
        python profile.py due <worktree> <install|after_merge> <rev>   which steps re-run after a merge
-       python profile.py hotspots <root> [single_owner|force_full]   the hotspot globs
+       python profile.py hotspots <root> [single_owner|force_full] [--changed-since <rev>]   the hotspot globs
        python profile.py set <root> <key[.field]> <JSON value>   change one field
                                                 (e.g. set . suite '{"dir": ".", "cmd": "npm test"}')
 
@@ -109,14 +109,28 @@ An optional "merge_message" (e.g. "chore(merge): {title}") replaces the
 "merge: {title}" message merge-units.sh gives each unit merge, for a
 repository whose commit-msg hook wants its own format.
 
+An optional "other_packages" (detect fills it) lists the package folders
+with their own lockfile that the suite's workspace does not reach, such as
+a separate app beside a workspace:
+
+    "other_packages": [{"dir": "web", "test": "bun run test <files>",
+                        "typecheck": "bun run typecheck", "suite": "bun run test"}]
+
+A unit's files there are checked with that folder's own commands, and its
+"suite" runs wherever the full suite runs (affected.py, verify.sh).
+
 Every command is a plain string, so a stack detect does not know (Python, Go,
-.NET...) is handled by writing its commands in by hand. The scripts use the
-profile when it exists and keep their original behaviour when it does not.
+.NET...) is handled by writing its commands in by hand. The scripts follow
+the profile, or with none the profile detect would write: no script carries
+one project's commands or folders of its own.
 
 `get` prints a string as is, a {dir, cmd} list as "dir<TAB>cmd" lines (checks
-as "name<TAB>dir<TAB>cmd"), and an
-object's fields as "key<TAB>value" lines; it exits 1 when there is no profile
-or no such key, which tells a script to fall back.
+as "name<TAB>dir<TAB>cmd", other_packages as "dir<TAB>test<TAB>typecheck<TAB>suite" with "-" for none),
+and an object's fields as "key<TAB>value" lines; it exits 1 when there is no
+profile or no such key. With --detect (`get` and `due`), a project without a
+profile is read as the profile detect would write (effective), so the
+scripts run the same generic commands either way; no script carries one
+project's commands of its own.
 """
 import datetime as dt
 import fnmatch
@@ -668,6 +682,40 @@ def fingerprint(root):
     return h.hexdigest()[:16]
 
 
+def bun_tests(d):
+    """(command for some test files, the full suite) in a bun package: bunx
+    vitest when it declares vitest (bun test is bun's own runner and ignores
+    vitest.config), its test script when it has one, bare bun test otherwise.
+    affected.py's affected run makes the same choice."""
+    try:
+        with open(os.path.join(d, "package.json"), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        text = ""
+    if '"vitest"' in text:
+        return "bunx vitest run", "bun run test"
+    if (read_json(os.path.join(d, "package.json")).get("scripts") or {}).get("test"):
+        return "bun run test", "bun run test"
+    return "bun test", "bun test"
+
+
+def files_test(d, pm, deps):
+    """The command that runs some test files (<files>) in package folder <d>."""
+    if pm == "bun":
+        return bun_tests(d)[0] + " <files>"
+    if "vitest" in deps:
+        return "npx vitest run <files> --reporter=dot"
+    if "jest" in deps:
+        return "npx jest <files>"
+    return f"{pm} test -- <files>"  # node --test, mocha, ...: the test script with the files appended
+
+
+def typecheck_of(d, pm, scripts):
+    if "typecheck" in scripts:
+        return f"{pm} run typecheck"
+    return "npx tsc --noEmit" if os.path.exists(os.path.join(d, "tsconfig.json")) else None
+
+
 def detect(root):
     prof = {"base": base_branch(root), "install": [], "checks": [], "suite": None, "targeted": None,
             "after_merge": [], "database": None, "notes": "", "confirmed": None}
@@ -686,6 +734,7 @@ def detect(root):
                 prof["checks"].append({"name": f"{tag}{s}", "dir": rel, "cmd": f"{pm} run {s}"})
         if prof["suite"] is None and "test" in scripts:
             prof["suite"] = {"dir": rel, "cmd": f"{pm} run test"}
+            members = {os.path.abspath(m) for m in members_of(d)}
             # In a workspace monorepo the runner is declared by a member: the
             # targeted checks run in the first member that has it and a test script.
             if not ({"vitest", "jest"} & set(deps)):
@@ -695,17 +744,19 @@ def detect(root):
                         d, deps, scripts = m, md, ms
                         rel = os.path.relpath(m, root).replace("\\", "/")
                         break
-            if "vitest" in deps:
-                test = "npx vitest run <files> --reporter=dot"
-            elif "jest" in deps:
-                test = "npx jest <files>"
-            elif pm == "bun":
-                test = "bun test <files>"
-            else:  # node --test, mocha, ...: the test script with the files appended
-                test = f"{pm} test -- <files>"
-            tc = f"{pm} run typecheck" if "typecheck" in scripts else (
-                "npx tsc --noEmit" if os.path.exists(os.path.join(d, "tsconfig.json")) else None)
-            prof["targeted"] = {"dir": rel, "test": test, "typecheck": tc}
+            prof["targeted"] = {"dir": rel, "test": files_test(d, pm, deps), "typecheck": typecheck_of(d, pm, scripts)}
+        elif prof["suite"] is not None and os.path.abspath(d) not in members and (
+                pm == "bun" or "test" in scripts or "typecheck" in scripts):
+            # A package folder with its own lockfile that the suite's workspace
+            # does not reach (a separate app beside the workspace): its files
+            # are checked with its own commands, and its suite runs beside the
+            # main one wherever the full suite runs. bun has a runner of its
+            # own (bun test) even without a test script.
+            tests = pm == "bun" or "test" in scripts
+            prof.setdefault("other_packages", []).append(
+                {"dir": rel, "test": files_test(d, pm, deps) if tests else None,
+                 "typecheck": typecheck_of(d, pm, scripts),
+                 "suite": (bun_tests(d)[1] if pm == "bun" else f"{pm} run test") if tests else None})
     # A few non-JavaScript stacks, at the root only; anything else is filled in by hand.
     if not dirs:
         if os.path.exists(os.path.join(root, "pyproject.toml")) or os.path.exists(os.path.join(root, "requirements.txt")):
@@ -772,6 +823,8 @@ def show(prof):
     out.append(f"full suite: {s['dir']}: {s['cmd']}" if s else "full suite: none")
     t = prof.get("targeted") or {}
     out.append(f"targeted: {t.get('dir')}: test `{t.get('test')}`, typecheck `{t.get('typecheck')}`" if t else "targeted: none")
+    out += [f"other package {m.get('dir')}/: test `{m.get('test')}`, typecheck `{m.get('typecheck')}`, "
+            f"suite `{m.get('suite')}`" for m in prof.get("other_packages") or [] if isinstance(m, dict)]
     out += [f"after merge: {c['dir']}: {c['cmd']}{when_text(c)}" for c in prof.get("after_merge") or []]
     h = prof.get("hotspots") or {}
     for key, label in (("single_owner", "one unit owns"), ("force_full", "full suite on")):
@@ -789,6 +842,26 @@ def show(prof):
     return "\n".join(out)
 
 
+def list_line(x):
+    """One line of a list `get` prints: "[name<TAB>]dir<TAB>cmd" for a step,
+    "dir<TAB>test<TAB>typecheck<TAB>suite" for an other_packages entry, a
+    string as is."""
+    if not isinstance(x, dict):
+        return str(x)
+    if "cmd" not in x:
+        # "-" for a missing one: bash's read folds two tabs in a row into one.
+        return "\t".join("-" if x.get(k) in (None, "") else str(x[k]) for k in ("dir", "test", "typecheck", "suite"))
+    return (f"{x['name']}\t" if "name" in x else "") + f"{x.get('dir') or '.'}\t{x['cmd']}"
+
+
+def effective(path):
+    """The profile, or with none the one detect would write: what every
+    script follows, so a project without a profile gets the same generic
+    commands a first run would draft."""
+    prof = load(path)
+    return prof if prof is not None else detect(path)
+
+
 def get(prof, key):
     v = prof
     for part in key.split("."):
@@ -796,8 +869,7 @@ def get(prof, key):
             return None
         v = v[part]
     if isinstance(v, list):
-        return "\n".join((f"{x['name']}\t" if "name" in x else "") + f"{x['dir']}\t{x['cmd']}"
-                         if isinstance(x, dict) else str(x) for x in v)
+        return "\n".join(list_line(x) for x in v)
     if isinstance(v, dict):
         return "\n".join(f"{k}\t{'' if x is None else x}" for k, x in v.items())
     return str(v)
@@ -832,7 +904,9 @@ def main(args):
             print(f"wrote {save(root, prof)}")
         print(show(prof))
         return 0
-    prof = load(root)
+    detect_missing = "--detect" in args
+    args = [a for a in args if a != "--detect"]
+    prof = effective(root) if detect_missing else load(root)
     if cmd == "set":
         # Claude Code asks before an Edit to a file under .claude/, so the
         # orchestrator corrects the profile through here instead.
@@ -858,17 +932,26 @@ def main(args):
         if prof is None:
             print("PROFILE none")
         elif prof.get("fingerprint") != fingerprint(root_of(root)):
-            print("PROFILE stale: lockfiles or package scripts changed since it was written; re-detect and compare")
+            print("PROFILE stale: lockfiles, package scripts or prebuild inputs changed since it was written; "
+                  "re-detect and compare")
         elif not prof.get("confirmed"):
             print("PROFILE unconfirmed")
         else:
             print(f"PROFILE ok (confirmed {prof['confirmed']})")
         return 0
     if cmd == "hotspots":
+        # hotspots <root> [single_owner|force_full] [--changed-since <rev>]:
+        # with --changed-since, only the globs a file changed since <rev> matches.
+        since = args[args.index("--changed-since") + 1] if "--changed-since" in args[:-1] else None
+        rest = [a for i, a in enumerate(args[2:], 2) if a != "--changed-since" and args[i - 1] != "--changed-since"]
+        files = changed_since(root, since) if since else None
+        if since and files is None:
+            return 1
         h = hotspots(prof, root)
-        for key in [k for k in ("single_owner", "force_full") if len(args) < 3 or args[2] == k]:
+        for key in [k for k in ("single_owner", "force_full") if not rest or rest[0] == k]:
             for g in h[key]:
-                print(g if len(args) >= 3 else f"{key}\t{g}")
+                if files is None or any(glob_match(f, g) for f in files):
+                    print(g if rest else f"{key}\t{g}")
         return 0
     if prof is None:
         return 1

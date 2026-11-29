@@ -70,7 +70,7 @@ typecheck, the same way as section 3 of `synthesis.md` with `--no-test`:
 
 ```bash
 cd <iwt> && git switch -q <pr branch>
-bash "<skill>/scripts/bg.sh" run "<iwt>" verify-pr<n> "bash '<skill>/scripts/heavy.sh' --weight 3 \"bash '<skill>/scripts/verify.sh' '<iwt>' [--apps] [--infra] --no-test\""
+bash "<skill>/scripts/bg.sh" run "<iwt>" verify-pr<n> "bash '<skill>/scripts/heavy.sh' --weight 3 \"bash '<skill>/scripts/verify.sh' '<iwt>' --no-test\""
 ```
 
 then `bg.sh wait` as usual. The installed `node_modules` come from

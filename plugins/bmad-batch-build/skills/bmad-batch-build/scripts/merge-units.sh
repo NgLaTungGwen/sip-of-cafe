@@ -16,10 +16,12 @@
 # {title} and {branch} filled in (for a commit-msg hook with its own format).
 #
 # Once every branch is in, it prints one line per check:
-#   MIGRATIONS  ok, or the numbers that collide (the agent renumbers them)
-#   CONTRACTS   unchanged, or synced (it ran sync-contracts.mjs and committed)
-#   DEPS        unchanged, or reinstalled (a lockfile differs from --installed,
-#               the revision the worktree's node_modules was installed from)
+#   MIGRATIONS  ok, or the numbers that collide in a migrations folder (the
+#               agent renumbers them)
+#   HOTSPOTS    unchanged, or changed: the single-owner hotspots the run changed
+#   DEPS        unchanged, or reinstalled (with --installed, the revision the
+#               worktree was installed from: the profile's install steps whose
+#               lockfile, manifest or when_changed paths differ from it)
 #   AFTER_MERGE <dir>: <cmd>: ok, changed files, committed, skipped (<why>) or
 #               FAILED; one per profile after_merge step, after DEPS. A step
 #               with when_changed runs only when those paths or a lockfile
@@ -35,13 +37,11 @@ cd "$wt" || exit 2
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 heavy="$scripts/heavy.sh"
 . "$scripts/lib-profile.sh"
+[ -n "$PROFILE_PY" ] || { echo "merge-units: no Python 3 to read the project profile with" >&2; exit 2; }
 # The branch units start from: the project profile's base, else main.
 base=$(base_ref "$wt")
-has_profile=0
-profile_get "$wt" base > /dev/null && has_profile=1
-
 template='merge: {title}'
-if [ "$has_profile" = 1 ] && t=$(profile_get "$wt" merge_message) && [ -n "$t" ]; then template=$t; fi
+if t=$(profile_get "$wt" merge_message) && [ -n "$t" ]; then template=$t; fi
 
 for arg in "$@"; do
   br=${arg%%:*} title=${arg#*:}
@@ -69,103 +69,67 @@ done
 
 need=0
 
-# Migration numbers: the numeric prefixes of every migration on HEAD must be
-# unique, so a unit's new file must not reuse a number from the base or
-# from another unit.
-mig=compose/db/migrations
-if [ -d "$mig" ]; then
-  dups=$(ls "$mig" | sed -nE 's/^([0-9]+).*/\1/p' | sort | uniq -d)
-  if [ -z "$dups" ]; then
-    echo "MIGRATIONS ok"
-  else
-    need=1
+# Migration numbers: in every tracked folder named migrations, the numeric
+# prefixes on HEAD must be unique, so a unit's new file must not reuse a
+# number from the base or from another unit.
+migs=$(git -c core.quotePath=false ls-files | sed -nE 's#^(.*/)?migrations/[^/]+$#\1migrations#p' | sort -u)
+if [ -n "$migs" ]; then
+  collided=0
+  while IFS= read -r mig; do
+    dups=$(ls "$mig" | sed -nE 's/^([0-9]+).*/\1/p' | sort | uniq -d)
     for n in $dups; do
-      echo "MIGRATIONS collide on $n: $(ls "$mig" | grep -E "^$n([^0-9]|$)" | tr '\n' ' ')"
+      collided=1
+      echo "MIGRATIONS collide on $n in $mig: $(ls "$mig" | grep -E "^$n([^0-9]|$)" | tr '\n' ' ')"
       echo "  added since $base: $(git diff --name-only --diff-filter=A "$base" -- "$mig" | grep -E "/$n([^0-9]|$)" | tr '\n' ' ')"
     done
-  fi
+  done <<< "$migs"
+  if [ "$collided" = 0 ]; then echo "MIGRATIONS ok"; else need=1; fi
 fi
 
-# Contracts: regenerate the apps/ copy whenever the source changed.
-if git diff --quiet "$base" -- packages/contracts/src; then
-  echo "CONTRACTS unchanged"
+# Single-owner hotspots (the profile's, else detected) the run changed: their
+# prebuild step re-runs below (AFTER_MERGE, through when_changed), and the
+# verify after this runs every check, so their dependents get typechecked.
+if hot=$("$PROFILE_PY" "$scripts/profile.py" hotspots "$wt" single_owner --changed-since "$base" 2>/dev/null) \
+    && [ -n "$hot" ]; then
+  echo "HOTSPOTS changed: $(printf '%s\n' "$hot" | tr -d '\r' | paste -sd, - | sed 's/,/, /g')"
 else
-  if node apps/scripts/sync-contracts.mjs > /dev/null 2>&1; then
-    if [ -n "$(git status --porcelain -- apps/src/contracts)" ]; then
-      git add apps/src/contracts && git commit -qm "fix(merge): sync generated contracts"
-      echo "CONTRACTS synced and committed"
-    else
-      echo "CONTRACTS in sync"
-    fi
-  else
-    need=1
-    echo "CONTRACTS sync failed: node apps/scripts/sync-contracts.mjs"
-  fi
+  echo "HOTSPOTS unchanged"
 fi
 
-# Dependencies with a project profile: rerun each install step the merges
-# made due (profile.py due: its folder's lockfile or manifest changed, or for
-# a step with when_changed, those paths or a lockfile). First, so the
-# after-merge steps below build on the merged dependencies.
-if [ -n "$installed" ] && [ "$has_profile" = 1 ]; then
+# Dependencies: rerun each install step of the profile (or the detected one)
+# the merges made due (profile.py due: its folder's lockfile or manifest
+# changed, or for a step with when_changed, those paths or a lockfile).
+# First, so the after-merge steps below build on the merged dependencies.
+if [ -n "$installed" ]; then
   deps=""
   while IFS=$'\t' read -r what d cmd _; do
     [ "$what" = run ] || continue
     bash "$heavy" --priority "cd '$wt/$d' && $cmd > /dev/null" || { need=1; deps="$deps $d-failed"; }
     deps="$deps $d"
-  done <<< "$("$PROFILE_PY" "$scripts/profile.py" due "$wt" install "$installed" | tr -d '\r')"
+  done <<< "$("$PROFILE_PY" "$scripts/profile.py" due "$wt" install "$installed" --detect | tr -d '\r')"
   echo "DEPS ${deps:+reinstalled:}${deps:-unchanged}"
   installed_rev=$installed
-  installed=""
 fi
 
-# The project profile's after-merge steps (prebuild and code generation),
-# committed when they change tracked files. A step with when_changed runs only
-# when those paths or a lockfile changed since the install (or the base).
-if [ "$has_profile" = 1 ]; then
-  while IFS=$'\t' read -r what d cmd why; do
-    [ -n "$cmd" ] || continue
-    if [ "$what" != run ]; then
-      echo "AFTER_MERGE $d: $cmd: skipped ($why)"
-    elif (cd "$wt/$d" && bash -c "$cmd") > /dev/null 2>&1; then
-      if [ -n "$(git status --porcelain)" ]; then
-        git add -A && git commit -qm "fix(merge): $cmd"
-        echo "AFTER_MERGE $d: $cmd: changed files, committed"
-      else
-        echo "AFTER_MERGE $d: $cmd: ok"
-      fi
+# The profile's after-merge steps (prebuild and code generation; detected
+# when there is no profile), committed when they change tracked files. A step
+# with when_changed runs only when those paths or a lockfile changed since
+# the install (or the base).
+while IFS=$'\t' read -r what d cmd why; do
+  [ -n "$cmd" ] || continue
+  if [ "$what" != run ]; then
+    echo "AFTER_MERGE $d: $cmd: skipped ($why)"
+  elif (cd "$wt/$d" && bash -c "$cmd") > /dev/null 2>&1; then
+    if [ -n "$(git status --porcelain)" ]; then
+      git add -A && git commit -qm "fix(merge): $cmd"
+      echo "AFTER_MERGE $d: $cmd: changed files, committed"
     else
-      need=1
-      echo "AFTER_MERGE $d: $cmd: FAILED"
+      echo "AFTER_MERGE $d: $cmd: ok"
     fi
-  done <<< "$("$PROFILE_PY" "$scripts/profile.py" due "$wt" after_merge "${installed_rev:-$base}" | tr -d '\r')"
-fi
-
-# Dependencies: reinstall only what a merged lockfile changed.
-if [ -n "$installed" ]; then
-  deps=""
-  if ! git diff --quiet "$installed" -- package-lock.json; then
-    bash "$heavy" --priority "npm ci --no-audit --no-fund --loglevel=error > /dev/null" || { need=1; deps="$deps npm-ci-failed"; }
-    deps="$deps npm"
+  else
+    need=1
+    echo "AFTER_MERGE $d: $cmd: FAILED"
   fi
-  if [ -d packages/contracts ] && { ! git diff --quiet "$installed" -- packages/contracts || [[ $deps == *npm* ]]; }; then
-    bash "$heavy" --priority "npm --workspace @hive/contracts run build > /dev/null" || { need=1; deps="$deps contracts-build-failed"; }
-    deps="$deps contracts-build"
-  fi
-  if [ -f apps/bun.lock ] && ! git diff --quiet "$installed" -- apps/bun.lock; then
-    bash "$heavy" --priority "cd apps && bun install --frozen-lockfile > /dev/null" || { need=1; deps="$deps bun-failed"; }
-    deps="$deps bun"
-  fi
-  # Packages without a root lockfile (lib-packages.sh): each folder whose
-  # lockfile changed and that was installed.
-  . "$(dirname "${BASH_SOURCE[0]}")/lib-packages.sh"
-  for d in $(package_dirs .); do
-    [ -d "$d/node_modules" ] || continue
-    git diff --quiet "$installed" -- "$d/package-lock.json" "$d/bun.lock" "$d/bun.lockb" "$d/pnpm-lock.yaml" "$d/yarn.lock" && continue
-    bash "$heavy" --priority "cd '$d' && $(install_cmd "$(pm_of "$d")") > /dev/null" || { need=1; deps="$deps $d-failed"; }
-    deps="$deps $d"
-  done
-  echo "DEPS ${deps:+reinstalled:}${deps:-unchanged}"
-fi
+done <<< "$("$PROFILE_PY" "$scripts/profile.py" due "$wt" after_merge "${installed_rev:-$base}" --detect | tr -d '\r')"
 
 exit $((need ? 4 : 0))

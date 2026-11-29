@@ -388,5 +388,211 @@ class WhenChanged(Repo):
             self.assertEqual(profile.glob_match(path, pattern), want, (path, pattern))
 
 
+
+# --- The hive-factory shape: the layout the 0.22.4 scripts hard-coded. -------
+
+def hive_factory(root):
+    """A repository laid out like hive-factory: an npm workspace (api/ and
+    packages/contracts, built to a gitignored dist/ that api imports), a bun
+    app in apps/ beside it with a contracts sync script, and migrations."""
+    j = lambda o: json.dumps(o, indent=2)  # noqa: E731
+    files = {
+        "package.json": j({"name": "hive-factory", "private": True, "workspaces": ["api", "packages/*"],
+                           "scripts": {"build": "npm --workspace @hive/contracts run build && npm --workspace @hive/api run build",
+                                       "typecheck": "npm --workspaces --if-present run typecheck",
+                                       "test": "npm --workspaces --if-present run test",
+                                       "db:migrate": "npm --workspace @hive/api run db:migrate"}}),
+        "package-lock.json": "{}\n",
+        "api/package.json": j({"name": "@hive/api", "scripts": {"build": "nest build", "typecheck": "tsc --noEmit",
+                                                               "test": "vitest run", "lint": "eslint src",
+                                                               "db:generate": "drizzle-kit generate"},
+                               "dependencies": {"@hive/contracts": "0.1.0"}, "devDependencies": {"vitest": "2"}}),
+        "api/vitest.config.ts": "export default {}\n", "api/tsconfig.json": "{}\n",
+        "api/src/a.ts": "export const a = 1\n", "api/src/a.test.ts": "test\n",
+        "packages/contracts/package.json": j({"name": "@hive/contracts", "main": "./dist/index.js",
+                                              "types": "./dist/index.d.ts",
+                                              "scripts": {"build": "tsc -p tsconfig.json", "typecheck": "tsc --noEmit"}}),
+        "packages/contracts/tsconfig.json": "{}\n", "packages/contracts/src/index.ts": "export const s = 1\n",
+        "apps/package.json": j({"name": "web", "scripts": {"build": "vite build", "lint": "eslint .",
+                                                          "typecheck": "tsc --noEmit", "test": "bun test",
+                                                          "contracts:sync": "node scripts/sync-contracts.mjs",
+                                                          "contracts:check": "node scripts/sync-contracts.mjs --check"}}),
+        "apps/bun.lock": "\n", "apps/tsconfig.json": "{}\n",
+        "apps/scripts/sync-contracts.mjs": "// copies the contracts sources into src/contracts\n",
+        "apps/src/contracts/index.ts": "export const s = 1\n",
+        "apps/src/b.ts": "export const b = 1\n", "apps/src/b.test.ts": "test\n",
+        "compose/db/migrations/0001_init.sql": "select 1;\n",
+        ".gitignore": "node_modules/\ndist/\nbuild/\n.env\ncoverage/\n_bmad/\n.claude/\n",
+    }
+    for rel, text in files.items():
+        write(os.path.join(root, rel), text)
+
+
+# What the 0.22.4 scripts ran on hive_factory() with no profile, captured from
+# that code (commit 2d5aef0): install-deps.sh --apps, merge-units.sh
+# --installed <init> after one branch changed the given file, affected.py
+# tests for the given change, and prepare-worktree.sh's targeted and suite
+# commands ("<wt>" is the worktree). Calls are "<command> @ <dir>".
+LEGACY = {
+    "install": ["npm ci --no-audit --no-fund --loglevel=error @ .", "npm --workspace @hive/contracts run build @ .",
+                "bun install --frozen-lockfile @ apps"],
+    "merge": {"packages/contracts/src/index.ts": ["node apps/scripts/sync-contracts.mjs @ .",
+                                                   "npm --workspace @hive/contracts run build @ ."],
+              "package-lock.json": ["npm ci --no-audit --no-fund --loglevel=error @ .",
+                                    "npm --workspace @hive/contracts run build @ ."],
+              "api/src/a.ts": []},
+    "affected": {
+        "api/src/a.ts": [("api", "npx vitest run --changed BASE --passWithNoTests --reporter=dot")],
+        "apps/src/b.ts": [("apps", "bun run test ./src/b.test.ts")],
+        "packages/contracts/src/index.ts": [(".", "npm test"), ("apps", "bun run test")],
+        "compose/db/migrations/0002_x.sql": [(".", "npm test"), ("apps", "bun run test")]},
+    "full_suite": [(".", "npm test"), ("apps", "bun run test")],
+    "prepare": ["`cd <wt>/api && npx vitest run <files> --reporter=dot`", "`cd <wt>/apps && bun run test <files>`",
+                "'cd <wt>/apps && bun run typecheck'", "`cd <wt> && npm test` and `cd <wt>/apps && bun run test`"],
+}
+# The same commands spelled the way detect spells them; nothing else differs.
+SAME = {"npm test": "npm run test",
+        # apps/package.json's contracts:sync is `node scripts/sync-contracts.mjs`, run in apps/.
+        "node apps/scripts/sync-contracts.mjs @ .": "bun run contracts:sync @ apps"}
+
+
+def same(text):
+    for old, new in SAME.items():
+        text = text.replace(old, new)
+    return text
+
+
+class HiveFactoryShape(unittest.TestCase):
+    """AC-3: run through the profile detect writes for it, a hive-factory-shaped
+    repository chooses the commands the 0.22.4 legacy path chose."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, "repo")
+        hive_factory(self.root)
+        self.bin = os.path.join(self.tmp, "bin")
+        self.calls = os.path.join(self.tmp, "calls.txt")
+        for tool in ("npm", "bun", "node", "npx", "bunx"):
+            write(os.path.join(self.bin, tool), f'#!/usr/bin/env bash\nd=${{PWD#{self.root}}}; d=${{d#/}}\n'
+                                                f'echo "{tool} $* @ ${{d:-.}}" >> "{self.calls}"\n')
+            os.chmod(os.path.join(self.bin, tool), 0o755)
+        self.env = dict(GIT_ENV, PATH=self.bin + os.pathsep + os.environ["PATH"],
+                        BMAD_RUNS_DIR=os.path.join(self.tmp, "store"), BMAD_HEAVY_DIR=os.path.join(self.tmp, "heavy"))
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "init")
+        self.init = self.git("rev-parse", "HEAD")
+        self.prof = profile.detect(self.root)
+        profile.save(self.root, self.prof)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True, text=True,
+                              env=GIT_ENV).stdout.strip()
+
+    def run_script(self, *args):
+        if os.path.exists(self.calls):
+            os.remove(self.calls)
+        r = subprocess.run([BASH, os.path.join(SCRIPTS, args[0]), *args[1:]], capture_output=True, text=True,
+                           env=self.env, cwd=self.root)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout, read(self.calls).splitlines() if os.path.exists(self.calls) else []
+
+    def test_install_and_prebuild(self):
+        _, calls = self.run_script("install-deps.sh", self.root)
+        self.assertEqual(sorted(calls), sorted(LEGACY["install"]))
+        # The prebuild runs after the root install, as the contracts build did.
+        self.assertLess(calls.index(LEGACY["install"][0]), calls.index(LEGACY["install"][1]))
+
+    def test_after_a_merge(self):
+        for path, legacy in LEGACY["merge"].items():
+            with self.subTest(changed=path):
+                self.git("checkout", "-q", "-B", "u1", "main")
+                write(os.path.join(self.root, path), "changed\n")
+                self.git("commit", "-qam", "u1")
+                self.git("checkout", "-q", "-B", "int", "main")
+                out, calls = self.run_script("merge-units.sh", self.root, "--installed", self.init, "u1:unit one")
+                want = [same(c) for c in legacy]
+                if path == "package-lock.json":
+                    # A lockfile change re-runs every when_changed step; the
+                    # sync, which 0.22.4 tied to the sources alone, comes too.
+                    want.append("bun run contracts:sync @ apps")
+                self.assertEqual(sorted(calls), sorted(want), out)
+                self.assertIn("HOTSPOTS changed: packages/contracts/**" if "contracts" in path else "HOTSPOTS unchanged", out)
+
+    def test_affected_tests_and_the_full_suite(self):
+        affected = load("hive_affected", "affected.py")
+        for path, legacy in LEGACY["affected"].items():
+            got = [(d, c) for _, d, c, _ in affected.tests(self.root, "BASE", [path])]
+            self.assertEqual(got, [(d, same(c)) for d, c in legacy], path)
+        self.assertEqual(affected.full_suite(self.root), [(d, same(c)) for d, c in LEGACY["full_suite"]])
+
+    def test_the_worker_facts(self):
+        toml = prepared_toml(self.tmp, self.prof, hive_factory)
+        for legacy in LEGACY["prepare"]:
+            self.assertIn(same(legacy), toml)
+        self.assertIn("this project's hotspots: packages/contracts/**, compose/db/migrations/**", toml)
+
+    def test_without_a_profile_the_scripts_choose_the_same(self):
+        # No profile at all (a project the setup never saw): the same commands.
+        os.remove(profile.path_of(self.root))
+        _, calls = self.run_script("install-deps.sh", self.root)
+        self.assertEqual(sorted(calls), sorted(LEGACY["install"]))
+        affected = load("hive_affected_np", "affected.py")
+        self.assertEqual(affected.full_suite(self.root), [(d, same(c)) for d, c in LEGACY["full_suite"]])
+
+
+class NoProjectInTheSkill(unittest.TestCase):
+    """AC-1: no non-test file of the plugin names one project's package or
+    layout; such facts are detected into the profile."""
+
+    def test_no_project_names(self):
+        plugin = os.path.dirname(os.path.dirname(SKILL))
+        hits = []
+        for dirpath, dirnames, filenames in os.walk(plugin):
+            dirnames[:] = [d for d in dirnames if d not in ("tests", "__pycache__", ".git")]
+            for f in filenames:
+                path = os.path.join(dirpath, f)
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    for n, line in enumerate(fh, 1):
+                        if any(word in line for word in ("@hive/", "hive-factory", "packages/contracts")):
+                            hits.append(f"{os.path.relpath(path, plugin)}:{n}: {line.strip()}")
+        self.assertEqual(hits, [])
+
+
+class LegacyInstall(unittest.TestCase):
+    """A project listed with "legacy": true ran without a profile, on the
+    commands the scripts hard-coded; setup.sh now writes it one, once."""
+
+    def test_setup_writes_the_profile_with_the_old_database_defaults(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = os.path.join(tmp, "repo")
+        hive_factory(root)
+        write(os.path.join(root, ".env"), "DATABASE_URL=postgres://u:p@localhost:5432/hive\n")
+        write(os.path.join(root, "_bmad", "scripts", "render_skill.py"))
+        write(os.path.join(root, ".claude", "skills", "bmad-build-auto", "SKILL.md"))
+        subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+        store = os.path.join(tmp, "store")
+        write(os.path.join(store, "install", "installs.json"), {"targets": [{"root": root, "legacy": True}]})
+        env = dict(os.environ, BMAD_RUNS_DIR=store)
+        r = subprocess.run([BASH, os.path.join(SCRIPTS, "setup.sh"), root], capture_output=True, text=True, env=env)
+        self.assertIn("PROFILE written for this legacy install (detected commands, plus its old database defaults)",
+                      r.stdout, r.stderr)
+        prof = profile.load(root)
+        self.assertIsNone(prof["confirmed"])  # shown in the approval table first
+        self.assertIn({"dir": ".", "cmd": "npm --workspace @hive/contracts run build",
+                       "when_changed": ["packages/contracts/**"]}, prof["install"])
+        self.assertEqual({k: prof["database"].get(k) for k in ("per_worktree", "port", "test_suffix", "migrate")},
+                         {"per_worktree": True, "port": 55432, "test_suffix": "_test",
+                          "migrate": {"dir": ".", "cmd": "npm run db:migrate"}})
+        self.assertIn("hive_owner", prof["database"]["template_sql"])
+        # Written once: a second setup leaves the profile alone.
+        r = subprocess.run([BASH, os.path.join(SCRIPTS, "setup.sh"), root], capture_output=True, text=True, env=env)
+        self.assertNotIn("PROFILE written", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

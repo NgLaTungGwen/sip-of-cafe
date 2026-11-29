@@ -110,8 +110,8 @@ field counts as empty):
 - **Units:** one line per unit, as the split rules below say:
   `- U<n> <title> | size <S|M|L|XL> | risk <low|med|high> | depends on: <- or U<n> (reason), ...> | touches: <files> | ACs: <AC ids> | items: <n>`,
   with indented lines under it for its kind and unchanged behaviour (bug
-  units), the exact excerpt of the source it came from, `--apps`, its branch
-  and its ticket.
+  units), the exact excerpt of the source it came from, its branch and its
+  ticket.
 - **Coupling map:** which units are independent, which must run in order, and
   why.
 - **Architecture (C4):** Mermaid C4 diagrams of what the run changes, each
@@ -179,7 +179,6 @@ For every unit, write:
   reason (for example "imports the chart kit types"), or `-`
 - a branch, `<run branch>-<n>`, used when the unit runs in a parallel
   wave; a unit in a lane wave works on the run's branch
-- `--apps`, if the unit touches `apps/`
 - its kind, as the indented line `kind <kind>`: `bug` when it fixes
   behaviour that is wrong now, `finding` when its items are findings of a
   scanner or a review, `refactor`, or `ac` (a feature or change, the

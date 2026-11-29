@@ -273,3 +273,30 @@ reach bash through `ps-bash.sh`. A name the running Claude Code doesn't have
 
 The lists bind only the agent itself. A general-purpose reviewer it
 launches has that agent type's own tools.
+
+## Harness code is generic, project facts live in the profile
+
+Up to 0.22.4 the scripts and prompts carried one project's layout: a
+shared contracts package built after every install and merge, a bun app
+folder checked with its own commands, a fixed migrations folder, and that
+package named in the force-full list, the intake's split rule and the
+worker's suite text. Every other repository paid for it: its own shared
+packages were never built (a fresh worktree failed its typecheck), its
+migrations and shared code were not protected by the split rule, and the
+prompts named paths it did not have.
+
+Since 0.23.0 nothing in the scripts or prompts names a project's package or
+folder. `profile.py detect` reads the repository (workspace lists, entry
+points against .gitignore, turbo, nx, pnpm, lerna, tsconfig references,
+codegen scripts, migrations folders, lockfiles, test configs) and writes
+the prebuild steps, the other package folders and the hotspots into the
+profile, which the user confirms once at approval and corrects with
+`profile.py set`. Detection is deterministic: no model guesses inside it;
+the orchestrator reads AGENTS.md and corrects the draft, as before. A
+project without a profile runs what detect would write, so the old
+no-profile layout is reproduced by detection, not by code: a fixture of
+that project's shape in `tests/test_project_shapes.py` checks that it
+chooses the same install, prebuild, affected-test and full-suite
+commands as 0.22.4. Every new profile field is optional; a profile without
+`hotspots` gets them detected, and a step without `when_changed` runs as it
+did.

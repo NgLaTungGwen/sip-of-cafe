@@ -2,7 +2,7 @@
 whether the test database answers, and the base branch's known failures.
 
 usage: python affected.py select <worktree> --base <rev> [--full] [--no-test] [--only a,b]
-                                [--apps] [--infra] [--separate apps,infra]  < rows
+                                [--separate <dir>,<dir>]  < rows
        python affected.py tests  <worktree> --base <rev>
        python affected.py db     <worktree>
        python affected.py known  <worktree> --base <rev> [<check> <note>]
@@ -16,16 +16,15 @@ or scripts only selects no check (ratchets still run when YAML changed: the
 pipeline's caps live there). A FORCE_FULL path or one of the profile's
 hotspots.force_full selects everything, and so does
 --full. With no diff to read (no git, no commit, unknown base) everything is
-selected as before this script existed, rows under apps/ or infra/ only with
---apps or --infra.
+selected.
 
 `tests` prints what a unit runs instead of the full suite, one
 "RUN<TAB>dir<TAB>cmd<TAB>why" line per command, or a single "NONE<TAB>why".
 Vitest workspaces get `vitest run --changed <rev>`, jest ones
 `jest --changedSince=<rev>`, bun ones the changed test files and the test
 files beside the changed sources. A FORCE_FULL path, or a changed workspace
-with no runner this knows, runs the full suite (the profile's, or `npm test`
-at the root) and every bun workspace's own suite (bun_cmds).
+with no runner this knows, runs the full suite: the profile's suite and the
+suites of its other_packages (with no profile, those detect would write).
 
 `db` exits 1 with a message when the project has a database (the profile's
 "database", or a postgres DATABASE_URL in .env) and its port does not answer.
@@ -128,7 +127,7 @@ def force_globs(wt):
     return prof_mod.hotspots(prof_mod.load(wt), wt)["force_full"]
 
 
-def select(rows, files, *, full=False, notest=False, only=(), flags=(), separate=(), force=()):
+def select(rows, files, *, full=False, notest=False, only=(), separate=(), force=()):
     """[(select|skip, name, kind, why)] and the (mode, why) line."""
     if files is None:
         mode = ("nodiff", "no diff against the base to read: every check runs")
@@ -145,13 +144,12 @@ def select(rows, files, *, full=False, notest=False, only=(), flags=(), separate
     out = []
     for name, d, kind in rows:
         d = d or "."
-        gated = next((g for g in ("apps", "infra") if under(d, g) and d not in (".", "")), None)
         if only:
             pick = (name in only, "--only" if name in only else "not in --only")
         elif notest and kind == "test":
             pick = (False, "--no-test")
         elif mode[0] == "nodiff":
-            pick = (True, "no diff") if not gated or gated in flags else (False, f"no --{gated}")
+            pick = (True, "no diff")
         elif mode[0] == "full":
             pick = (True, mode[1] if mode[1] == "--full" else "full run")
         else:
@@ -195,8 +193,8 @@ def workspace_of(wt, path):
 def runner_of(wt, d):
     pkg = read_json(os.path.join(wt, d, "package.json"))
     deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
-    # A bun workspace (hive-factory's apps/) is tested with bun, never npx,
-    # even when it lists vitest. The apps runner choice is decided here.
+    # A bun package is tested with bun, never npx, even when it lists vitest
+    # (profile.bun_tests picks the command).
     if prof_mod.pm_of(os.path.join(wt, d)) == "bun":
         return "bun"
     if "vitest" in deps or any(os.path.exists(os.path.join(wt, d, f"vitest.config.{x}"))
@@ -205,24 +203,6 @@ def runner_of(wt, d):
     if "jest" in deps:
         return "jest"
     return None
-
-
-def bun_cmds(wt, d):
-    """(command for some test files, the workspace's full suite) in a bun
-    workspace, as prepare-worktree.sh and verify.sh choose them: bunx vitest
-    when it declares vitest (bun test is bun's own runner and ignores
-    vitest.config), its test script when it has one, bare bun test otherwise."""
-    try:
-        with open(os.path.join(wt, d, "package.json"), encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
-        text = ""
-    has_test = bool((read_json(os.path.join(wt, d, "package.json")).get("scripts") or {}).get("test"))
-    if '"vitest"' in text:
-        return "bunx vitest run", "bun run test"
-    if has_test:
-        return "bun run test", "bun run test"
-    return "bun test", "bun test"
 
 
 def is_test(path):
@@ -248,16 +228,15 @@ def siblings(wt, path):
 
 
 def full_suite(wt):
-    """[(dir, cmd)]: the profile's suite or `npm test` at the root, and the
-    `bun test` of every bun workspace the root suite does not reach."""
-    p = prof_mod.load(wt)
-    suite = (p or {}).get("suite") if p is not None else {"dir": ".", "cmd": "npm test"}
-    out = [(suite.get("dir") or ".", suite["cmd"])] if suite and suite.get("cmd") else []
-    # A profile's suite is the whole suite: it already says where apps/ is tested.
-    for d in sorted(os.listdir(wt)) if os.path.isdir(wt) and p is None else []:
-        if d not in prof_mod.SKIP and not d.startswith(".") and os.path.exists(os.path.join(wt, d, "package.json")) \
-                and prof_mod.pm_of(os.path.join(wt, d)) == "bun" and all(x[0] != d for x in out):
-            out.append((d, bun_cmds(wt, d)[1]))
+    """[(dir, cmd)]: the profile's suite and the suite of each of its
+    other_packages (the package folders that suite does not reach); with no
+    profile, the ones detect would write."""
+    p = prof_mod.effective(wt)
+    suite = p.get("suite") or {}
+    out = [(suite.get("dir") or ".", suite["cmd"])] if suite.get("cmd") else []
+    for m in p.get("other_packages") or []:
+        if isinstance(m, dict) and m.get("suite") and all(x[0] != m.get("dir") for x in out):
+            out.append((m.get("dir") or ".", m["suite"]))
     return out
 
 
@@ -301,7 +280,7 @@ def tests(wt, base, files, force=None):
                     if os.path.exists(os.path.join(wt, t)) and t not in picked:
                         picked.append(t)
             if picked:
-                out.append(("RUN", ws, bun_cmds(wt, ws)[0] + " " + " ".join("./" + rel(t) for t in picked),
+                out.append(("RUN", ws, prof_mod.bun_tests(os.path.join(wt, ws))[0] + " " + " ".join("./" + rel(t) for t in picked),
                             f"{ws}/: the changed test files and the ones beside {summary(fs)}"))
     return out or [("NONE", f"no test file is affected by {summary(code)}")]
 
@@ -372,7 +351,7 @@ def main(args):
         split = lambda s: [x for x in (s or "").split(",") if x]  # noqa: E731
         mode, out = select(rows, changed_files(wt, base), full="--full" in args, notest="--no-test" in args,
                            only=split(opt(args, "--only")), separate=split(opt(args, "--separate")),
-                           flags=[f for f in ("apps", "infra") if f"--{f}" in args], force=force_globs(wt))
+                           force=force_globs(wt))
         print("mode\t" + "\t".join(mode))
         for line in out:
             print("\t".join(line))
