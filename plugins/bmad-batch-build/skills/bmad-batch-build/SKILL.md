@@ -135,10 +135,15 @@ this run:
   bmad-batch-worker, bmad-batch-synthesis and bmad-batch-enhancer), and
   begin its prompt with `First read <skill>/agents/<agent>.md and follow it as
   your standing instructions.` Add to every worker and synthesis prompt:
-  `Fallback mode: pass --agents general-purpose to prepare-worktree.sh.` In
-  the approval message say, in one line, that this run uses general-purpose
-  agents because the run's agents load at the next session start, and that it
-  costs somewhat more (no 1-hour cache).
+  `Fallback mode: pass --agents general-purpose to prepare-worktree.sh.`
+  Before the first agent, run
+  `python "<skill>/scripts/guard.py" mark-fallback "<root>"`: the guard then
+  treats every general-purpose subagent in `<root>` as a run agent and lets
+  it push or open a PR only from inside a prepared worktree. In the approval
+  message and the run file say, in one line, that this run uses
+  general-purpose agents because the run's agents load at the next session
+  start, so it runs with reduced limits: no turn limit, no 1-hour cache
+  (it costs somewhat more) and no tool limits (connectors stay available).
 
 Every agent name below is written with this prefix: `<agents>bmad-batch-worker`,
 `<agents>bmad-batch-planner` (launched by each worker), `<agents>bmad-batch-synthesis`,
@@ -1157,7 +1162,8 @@ The plugin's `hooks/hooks.json` runs `scripts/guard.py` (through `guard.sh`,
 which finds a Python) before every shell command and file edit. If the guard
 can't run or fails on a call by one of the run's agents, it denies the call;
 `setup.sh` checks it works before a run (`GUARD`). For the run's agents (and any agent working inside a
-batch worktree) it denies what must stay with the user: changing the main
+batch worktree, or any general-purpose subagent of a fallback-mode run) it
+denies what must stay with the user: changing the main
 checkout, force pushes or pushes to a protected branch, merging or
 completing a PR, starting or approving pipelines and deploys, infrastructure
 changes, dropping a non-test database. Your own session is affected by one

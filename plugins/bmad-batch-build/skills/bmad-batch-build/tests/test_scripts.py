@@ -777,13 +777,23 @@ class PrepareWorktree(unittest.TestCase):
         # A copied install's first run: the session has not loaded the run's
         # agents, so the coder runs as general-purpose on Haiku with the
         # agent's instructions read from the skill ("batch-build did not launch").
-        _, toml = self.pinned(with_api=False, extra=("--agents", "general-purpose"))
+        wt, toml = self.pinned(with_api=False, extra=("--agents", "general-purpose"))
+        # The guard knows the run's general-purpose agents by this marker (#13),
+        # which goes with the run's last worktree.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(wt)))
+        marker = os.path.join(root, ".claude", "worktrees", ".bmad-fallback")
+        self.assertTrue(os.path.isfile(marker))
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "remove-worktree.sh"), root, "u1", "b1"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(marker))
         self.assertNotIn("general-purposehaiku-implementer", toml)
         self.assertIn("subagent_type: general-purpose", toml)
         self.assertIn("model: haiku", toml)
         self.assertIn("agents/haiku-implementer.md and follow it as your standing instructions", toml)
-        _, toml = self.pinned(with_api=False)
+        wt, toml = self.pinned(with_api=False)
         self.assertIn("subagent_type: haiku-implementer`)", toml)  # unchanged without fallback
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(wt), ".bmad-fallback")))
         # A Windows session with only PowerShell runs the bash commands through bash -c.
         self.assertIn("run each one as bash -c '<command>' through PowerShell", toml)
         self.tomllib_ok(toml)
@@ -1166,7 +1176,9 @@ class Setup(unittest.TestCase):
         self.assertRegex(out, r"UV (ok|installed)")
         # The plugin ships the agents itself; a copied install gets them in the project.
         plugin = os.path.exists(os.path.join(SKILL_DIR, "..", "..", ".claude-plugin", "plugin.json"))
-        self.assertIn("AGENTS plugin" if plugin else "AGENTS copied", out)
+        # A copied install's run states fallback mode's reduced limits (#13).
+        self.assertIn("AGENTS plugin" if plugin else "general-purpose agents, with no turn limit, no 1-hour cache and "
+                                                     "no tool limits", out)
         self.assertEqual(os.path.exists(os.path.join(root, ".claude", "agents", "bmad-batch-worker.md")), not plugin)
         self.assertIn("GUARD ok" if plugin else "GUARD off", out)
         self.assertIn("IGNORE added", out)
@@ -4081,6 +4093,84 @@ class IntakeEndToEnd(unittest.TestCase):
         run = open(runs + "/demo.md", encoding="utf-8").read()
         self.assertRegex(run, r"INTAKE start \S+Z[\s\S]*INTAKE approved \S+Z")
 
+
+
+class GuardFallback(unittest.TestCase):
+    """#13: fallback mode's agents are general-purpose and start in the
+    session's cwd, so the guard (which sees only agent_type, agent_id and cwd)
+    recognised them only inside a prepared worktree: from the main checkout
+    they could push anything and open PRs unguarded."""
+
+    setUpClass = Guard.__dict__["setUpClass"]
+    hook, bash = Guard.hook, Guard.bash
+
+    def mark(self, verb="mark-fallback"):
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py"), verb, self.root],
+                              capture_output=True, text=True, check=True).stdout
+
+    def marker(self):
+        return os.path.join(self.root, ".claude", "worktrees", ".bmad-fallback")
+
+    def gp(self, cmd, **kw):
+        return self.bash(cmd, agent="general-purpose", agent_id="g1", **kw)
+
+    def tearDown(self):
+        if os.path.exists(self.marker()):
+            os.remove(self.marker())
+
+    def test_without_the_marker_general_purpose_agents_are_left_alone(self):
+        self.assertIsNone(self.gp("git push -u origin HEAD"))
+        self.assertIsNone(self.gp("gh pr create --title x --body y"))
+
+    def test_fallback_agents_push_and_open_prs_only_from_a_worktree(self):
+        self.assertIn("FALLBACK marked", self.mark())
+        for cmd in ("git push -u origin HEAD", "gh pr create --title x --body y",
+                    "az repos pr create --source-branch feat/run-1", f"git -C {self.root} push origin feat/x"):
+            self.assertIn("in fallback mode", self.gp(cmd) or "", cmd)
+        for cmd in (f"cd {self.wt} && git push -u origin HEAD", f"git -C {self.wt} push origin feat/run-1",
+                    f"cd {self.wt} && gh pr create --title x --body y"):
+            self.assertIsNone(self.gp(cmd), cmd)
+        # The run's other rules apply to them too, in the worktree as well.
+        self.assertIn("force pushes", self.gp(f"cd {self.wt} && git push --force origin HEAD"))
+        self.assertIn("merging the PR", self.gp("gh pr merge 12"))
+        self.assertIsNotNone(self.hook("Write", {"file_path": os.path.join(self.root, "a.txt")},
+                                       agent="general-purpose", agent_id="g1"))
+        # Recognised by the worktree its command names, from a cwd outside the repository.
+        self.assertIn("force pushes", self.gp(f"git -C {self.wt} push --force origin HEAD", cwd=tempfile.gettempdir()))
+        # The user's own session and other agent types are still left alone.
+        self.assertIsNone(self.bash("git push -u origin HEAD", agent=None, agent_id=None))
+        self.assertIsNone(self.bash("git push -u origin HEAD", agent="Explore", agent_id="e1"))
+
+    def test_a_stale_marker_is_ignored(self):
+        self.mark()
+        old = os.path.getmtime(self.marker()) - 49 * 3600
+        os.utime(self.marker(), (old, old))
+        self.assertIsNone(self.gp("git push -u origin HEAD"))
+
+    def test_the_marker_goes_with_the_last_worktree(self):
+        self.mark()
+        self.assertEqual(self.mark("unmark-fallback"), "")  # run-1 is still there
+        self.assertTrue(os.path.exists(self.marker()))
+        toml = os.path.join(self.wt, "_bmad", "custom", "bmad-build-auto.toml")
+        os.rename(toml, toml + ".off")
+        try:
+            self.assertIn("FALLBACK cleared", self.mark("unmark-fallback"))
+        finally:
+            os.rename(toml + ".off", toml)
+        self.assertFalse(os.path.exists(self.marker()))
+
+    @unittest.skipIf(os.name == "nt", "symlinked stubs")
+    def test_without_python_a_fallback_agent_is_denied(self):
+        self.mark()
+        d = tempfile.mkdtemp()
+        for tool in ("cat", "dirname", "git"):
+            os.symlink(shutil.which(tool), os.path.join(d, tool))
+        event = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": self.root,
+                 "agent_type": "general-purpose", "agent_id": "g1"}
+        run = lambda e: subprocess.run([bash_path(), os.path.join(SCRIPTS, "guard.sh")], input=json.dumps(e),
+                                       capture_output=True, text=True, env=dict(os.environ, PATH=d)).stdout
+        self.assertIn("no Python 3", run(event))
+        self.assertEqual(run(dict(event, agent_type="Explore")), "")
 
 
 class GuardLauncher(unittest.TestCase):

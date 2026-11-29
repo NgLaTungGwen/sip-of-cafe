@@ -7,8 +7,11 @@ Write, Edit and NotebookEdit call in every session. It acts only on:
 - the run's own agents (agent_type bmad-batch-worker, bmad-batch-planner,
   bmad-batch-synthesis, haiku-implementer, bmad-batch-enhancer, with or without the plugin prefix);
 - any other subagent working inside a prepared batch worktree (one with
-  _bmad/custom/bmad-build-auto.toml), such as a worker's reviewers or the
-  general-purpose agents of fallback mode.
+  _bmad/custom/bmad-build-auto.toml), such as a worker's reviewers;
+- in a repository with a run in fallback mode (FALLBACK below), every
+  general-purpose subagent working in it or naming one of its worktrees:
+  those are the run's agents without their agent type. They also may push
+  and open PRs only from inside a prepared batch worktree.
 
 Everything else, your own session included, is left alone, with one
 exception: in every session, an Agent call whose prompt names a prepared batch
@@ -47,11 +50,13 @@ Blocked:
   worktrees, the temp folders and the run store: one implementer wrote a log
   two levels above its worktree, which nobody could clean up.
 """
+import functools
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 AGENTS = {"bmad-batch-worker", "bmad-batch-planner", "bmad-batch-synthesis", "haiku-implementer", "bmad-batch-enhancer"}
 PROTECTED = {"main", "master", "develop", "trunk"}
@@ -97,6 +102,7 @@ def norm(p):
     return os.path.normcase(os.path.abspath(os.path.expanduser(p))).replace("\\", "/").rstrip("/")
 
 
+@functools.lru_cache(maxsize=None)
 def main_root(cwd):
     try:
         common = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -136,10 +142,64 @@ def check_agent(inp, cwd):
     return None
 
 
+# Written by `guard.py mark-fallback` (the orchestrator, before its first agent,
+# and prepare-worktree.sh) when a run uses general-purpose
+# agents (fallback mode), removed with its last worktree. The guard sees only
+# agent_type, agent_id and cwd, and a fallback agent's agent_type is plain
+# general-purpose with the session's cwd, so the marker is how the guard knows
+# them. One older than FALLBACK_TTL belongs to an abandoned run.
+FALLBACK = ".claude/worktrees/.bmad-fallback"
+FALLBACK_TTL = 48 * 3600
+
+
+def fallback_root(event):
+    """The main checkout of a fallback-mode run that this general-purpose
+    subagent works on (its cwd's repository, or a worktree its command or file
+    names), or None."""
+    if (event.get("agent_type") or "").split(":")[-1] != "general-purpose" or not event.get("agent_id"):
+        return None
+    cwd = event.get("cwd") or ""
+    inp = event.get("tool_input") or {}
+    text = str(inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or "")[:200_000]
+    roots = [main_root(cwd)] if cwd else []
+    for m in WORKTREE_IN_TEXT.finditer(text.replace("\\", "/")):
+        wt = batch_worktree(posix_drive(m.group(0)) if m.group(0).startswith("/") else os.path.join(cwd, m.group(0)))
+        if wt:
+            roots.append(norm(wt.split("/.claude/worktrees/")[0]))
+    for root in roots:
+        try:
+            if root and time.time() - os.path.getmtime(os.path.join(root, FALLBACK)) < FALLBACK_TTL:
+                return root
+        except OSError:
+            continue
+    return None
+
+
+def mark_fallback(root):
+    """Records that this repository's run uses general-purpose agents."""
+    path = os.path.join(root, FALLBACK)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime()))
+    return f"FALLBACK marked: general-purpose subagents in {root} are guarded as the run's agents"
+
+
+def unmark_fallback(root):
+    """Drops the marker once no prepared batch worktree is left."""
+    top = os.path.dirname(os.path.join(root, FALLBACK))
+    left = [d for d in (os.listdir(top) if os.path.isdir(top) else []) if batch_worktree(os.path.join(top, d))]
+    if left or not os.path.exists(os.path.join(root, FALLBACK)):
+        return None
+    os.remove(os.path.join(root, FALLBACK))
+    return "FALLBACK cleared: no batch worktree left"
+
+
 def in_scope(event):
     kind = (event.get("agent_type") or "").split(":")[-1]
     if kind in AGENTS:
         return kind
+    if fallback_root(event):
+        return "fallback"
     if event.get("agent_id") and batch_worktree(event.get("cwd") or ""):
         return "subagent"
     return None
@@ -182,6 +242,8 @@ def check_git(seg, where, root, kind, bases):
             continue
         break
     sub = (rest.split() or [""])[0]
+    if sub == "push" and kind == "fallback" and not batch_worktree(target or ""):
+        return OUTSIDE_WORKTREE
     if root and target and norm(target) == root and sub in GIT_CHANGES:
         return f"git {sub} would change the main checkout {root}; work only in your worktree"
     if sub in ("commit", "push", "merge", "rebase") and "--no-verify" in rest.split():
@@ -210,6 +272,18 @@ def check_git(seg, where, root, kind, bases):
             dest = a.split(":")[-1].replace("refs/heads/", "")
             if dest in bases or dest.startswith("release/"):
                 return f"pushing to the protected branch {dest} is not allowed; push the run's branch and open a PR"
+    return None
+
+
+OUTSIDE_WORKTREE = ("in fallback mode (general-purpose agents) pushes and PRs go only from inside a prepared batch "
+                    "worktree: cd into your worktree under .claude/worktrees/ first")
+PR_CREATE = re.compile(r"^(?:\w+=\S+\s+)*(?:gh\s+pr\s+create|az\s+repos\s+pr\s+create)\b")
+
+
+def check_pr_create(seg, where, kind):
+    """A fallback agent opens a PR only from inside a prepared worktree."""
+    if kind == "fallback" and PR_CREATE.match(seg) and not batch_worktree(where or ""):
+        return OUTSIDE_WORKTREE
     return None
 
 
@@ -332,7 +406,8 @@ def check_bash(cmd, cwd, root, kind):
         if mc:
             where = os.path.join(where, unquote(mc.group(1))) if where else unquote(mc.group(1))
             continue
-        why = check_git(seg, where, root, kind, bases) or check_rm(seg, root, where) or check_redirect(seg, where)
+        why = (check_git(seg, where, root, kind, bases) or check_pr_create(seg, where, kind)
+               or check_rm(seg, root, where) or check_redirect(seg, where))
         if why:
             return why
     return None
@@ -379,7 +454,7 @@ def check(event):
     if not kind:
         return 0
     tool, inp, cwd = event.get("tool_name"), event.get("tool_input") or {}, event.get("cwd") or os.getcwd()
-    root = main_root(cwd)
+    root = fallback_root(event) if kind == "fallback" else main_root(cwd)
     if tool in ("Bash", "PowerShell"):
         # Through PowerShell the agents run bash -c '<command>' (SKILL.md); the
         # rules read the inner command, and a plain PowerShell line the same way.
@@ -399,6 +474,13 @@ def check(event):
 
 
 if __name__ == "__main__":
+    # usage: guard.py mark-fallback|unmark-fallback <root> (the FALLBACK marker);
+    # with no arguments it is the hook.
+    if len(sys.argv) == 3 and sys.argv[1] in ("mark-fallback", "unmark-fallback"):
+        line = (mark_fallback if sys.argv[1] == "mark-fallback" else unmark_fallback)(sys.argv[2].replace("\\", "/"))
+        if line:
+            print(line)
+        sys.exit(0)
     # main() turns a guard bug into a deny for the run's agents. guard.sh
     # takes any other exit code for a Python that can't run the guard.
     if hasattr(sys.stdout, "reconfigure"):

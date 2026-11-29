@@ -12,7 +12,8 @@
 #   AGENTS plugin|project|copied
 #                             copied = written to <root>/.claude/agents just now;
 #                             this session can't see them until a restart, so
-#                             the run uses general-purpose agents instead
+#                             the run uses general-purpose agents instead, with
+#                             reduced limits (fallback mode, SKILL.md)
 #   GUARD ok|off|BLOCKED      the plugin's guard denies a test force push by a
 #                             run agent (ok), there is no plugin hook (off: a
 #                             copied install), or it can't run (BLOCKED)
@@ -114,7 +115,7 @@ if [ -f "$skill/../../agents/bmad-batch-worker.md" ] && [ -f "$skill/../../.clau
 elif [ "$agents_before" = 1 ]; then
   echo "AGENTS project"
 else
-  echo "AGENTS copied (loaded at the next session start; this run uses general-purpose agents)"
+  echo "AGENTS copied (loaded at the next session start; this run uses general-purpose agents, with no turn limit, no 1-hour cache and no tool limits)"
 fi
 
 # The guard (hooks/hooks.json -> guard.sh -> guard.py) blocks only by saying

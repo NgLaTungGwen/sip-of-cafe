@@ -481,8 +481,12 @@ Node.js when BMAD still has to be installed. Optional: `az` (signed in) for
 Azure DevOps tickets and PRs, `gh` for GitHub issues and PRs, Docker for projects whose
 tests need a database. Claude Code loads a new `.claude/agents` folder at
 the next session start, so the first run after an npx install uses
-general-purpose agents with the same instructions instead of stopping; it
-costs a little more (no 1-hour cache).
+general-purpose agents with the same instructions instead of stopping
+(fallback mode). Those run with reduced limits, which the run states: no turn
+limit, no 1-hour cache (it costs a little more) and no tool limits. Where the
+plugin's guard is installed, it treats every general-purpose subagent in the
+repository as one of the run's agents while the run lasts, and lets it push
+or open a PR only from inside a prepared worktree.
 
 ### Update
 
