@@ -120,6 +120,12 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.5:** the self-test can no longer touch the developer's own setup.
+  Every test module runs with a throwaway HOME, an empty global git config
+  and no system config (`tests/isolation.py`), and `self-test.sh` gives the
+  tests the same. It also compares the repository the skill lives in before
+  and after the tests (config, hooks, info/exclude, worktrees, branches;
+  `scripts/repo-state.sh`) and fails, listing the change, if anything moved.
 - **0.22.4:** SKILL.md becomes a short spine, 1230 lines down to 319. It
   keeps the flow, the rules every phase needs and each section's heading;
   each phase's instructions (set-up, intake, schedule and tickets, approval
