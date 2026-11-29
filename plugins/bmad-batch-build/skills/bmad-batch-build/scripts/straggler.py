@@ -30,10 +30,10 @@ once per unit and start (it records what it reported in the same file), or
 when every started unit is done, or after <minutes> (default and most
 WATCH_MIN); it exits 1 when it reported a Straggler. With fork mode on, the
 orchestrator runs it as a background Bash call, acts on what it prints, and
-starts it again while units run (SKILL.md section 5, "Stragglers").
+starts it again while units run (references/launch.md, "Stragglers").
 
-A straggler is not stopped by this script: the orchestrator decides (SKILL.md,
-section 5, "Stragglers"). Never fails the caller on bad input: it says what it
+A straggler is not stopped by this script: the orchestrator decides
+(references/launch.md, "Stragglers"). Never fails the caller on bad input: it says what it
 could not read and exits 0.
 """
 import datetime as dt

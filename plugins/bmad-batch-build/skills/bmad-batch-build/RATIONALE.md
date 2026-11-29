@@ -11,7 +11,7 @@ Moved out of the runtime prompts in 0.22.1. Each entry names the rule, where
 it lives now, and what happened. Run names are the slugs of the runs that
 showed the problem.
 
-### Planning and estimates (SKILL.md section 1, "Schedule the units")
+### Planning and estimates (`references/schedule.md`, "Schedule the units")
 
 - **At most 50 items per unit, and a file of more than 2500 lines gets its
   own unit.** In sonar-zero-5 a 64-finding unit with a 6500-line route file
@@ -30,7 +30,7 @@ showed the problem.
   (`references/worker.md`, step 2) comes from the same unit (about 12 coder
   rounds).
 
-### Build directly keeps the run's models (SKILL.md, Step 4)
+### Build directly keeps the run's models (`references/approval.md`, Step 4)
 
 - **Never build or review a unit in the orchestrator's session, and never
   launch a unit's subagent without a run agent type or a `model`.** On

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # usage: preflight.sh <root>
 #
-# The checks before anything of a run is created (SKILL.md section 4, step
-# 0), one line each:
+# The checks before anything of a run is created (references/launch.md,
+# section 4, step 0), one line each:
 #   docker ok|DOWN|skip                Docker, when the worktrees' test
 #                                      databases are made in a container
 #   postgres ok|DOWN|skip <host:port>  the test database's server; skip says why

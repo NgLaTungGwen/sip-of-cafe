@@ -608,7 +608,7 @@ class Heartbeat(unittest.TestCase):
         for line in ("Plan: <plan>", 'straggler.py" beat "<plan>" <n> start', "`planned`", "`round-<k>`", "`done`",
                      "`<budget>` is\n  `none`"):
             self.assertIn(line, worker)
-        skill_md = open(os.path.join(skill, "SKILL.md"), encoding="utf-8").read()
+        skill_md = open(os.path.join(skill, "references", "launch.md"), encoding="utf-8").read()
         for line in ('straggler.py" watch "<runs>/<slug>-plan.json"', "run_in_background: true",
                      'plan-waves.py" --recalibrate "<runs>/<slug>-plan.json" <next wave>'):
             self.assertIn(line, skill_md)
