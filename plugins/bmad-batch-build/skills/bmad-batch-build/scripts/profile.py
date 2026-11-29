@@ -68,6 +68,11 @@ An optional "branch_pattern" names the run's branches, with {type} (feat,
 fix, ...) and {slug}, for example "contoso/{type}-{slug}"; `branch` fills it
 in. Without one the orchestrator follows AGENTS.md, else {type}/{slug}.
 
+An optional "push_hook": false skips the pre-push hook prepare-worktree.sh
+puts in every batch worktree (push-hook.sh), and so leaves
+extensions.worktreeConfig in the repository as it is; the guard still
+applies. Left out or true, every worktree gets the hook.
+
 An optional "merge_message" (e.g. "chore(merge): {title}") replaces the
 "merge: {title}" message merge-units.sh gives each unit merge, for a
 repository whose commit-msg hook wants its own format.

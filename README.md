@@ -457,7 +457,9 @@ from running the code, not on an agent saying it is done:
   `release/*` and the profile's base, whatever started the push. It then runs
   the project's own hook, and every other hook still runs as before. The
   first worktree turns on `extensions.worktreeConfig` in the repository
-  (needs Git 2.26 or later).
+  (needs Git 2.26 or later). `"push_hook": false` in the project profile
+  turns the hook off: no worktree gets it and `extensions.worktreeConfig` is
+  left alone, so only the guard and the server below remain.
 
 #### Recommended server-side protection
 

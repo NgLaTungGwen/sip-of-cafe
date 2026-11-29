@@ -1063,6 +1063,22 @@ class PushHook(unittest.TestCase):
         self.git(self.root, "commit", "-q", "--allow-empty", "-m", "on main")
         self.assertEqual(self.push(self.root, "HEAD:main").returncode, 0)
 
+    def test_push_hook_false_in_the_profile_installs_no_hook_and_leaves_worktree_config_off(self):
+        self.write(self.root + "/.claude/bmad-batch-project.json", json.dumps({"base": "main", "push_hook": False}))
+        wt, err = self.prepare()
+        self.assertIn("push hook: off (push_hook: false in the profile)", err)
+        self.assertEqual(self.git(self.root, "config", "extensions.worktreeConfig", check=False).stdout, "")
+        self.assertEqual(self.git(wt, "config", "core.hooksPath", check=False).stdout, "")
+        self.assertFalse(os.path.exists(self.git(wt, "rev-parse", "--absolute-git-dir").stdout.strip() + "/bmad/hooks"))
+        self.assertEqual(self.push(wt, "HEAD:main").returncode, 0)  # nothing local refuses it now
+
+    def test_push_hook_true_in_the_profile_keeps_the_hook(self):
+        self.write(self.root + "/.claude/bmad-batch-project.json", json.dumps({"base": "main", "push_hook": True}))
+        wt, err = self.prepare()
+        self.assertNotIn("push hook: off", err)
+        self.assertEqual(self.git(self.root, "config", "--bool", "extensions.worktreeConfig").stdout.strip(), "true")
+        self.assertIn("refused: pushing to the protected branch main", self.push(wt, "HEAD:main").stderr)
+
     def test_a_hooks_path_pointing_back_at_the_worktree_hooks_does_not_loop(self):
         wt, _ = self.prepare()
         own = self.git(wt, "config", "--worktree", "core.hooksPath").stdout.strip()

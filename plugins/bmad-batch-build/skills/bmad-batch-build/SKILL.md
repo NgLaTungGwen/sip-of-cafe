@@ -1168,7 +1168,7 @@ rule only: an `Agent` call whose prompt names a batch worktree must use a
 run agent type or pass a `model`, so no unit silently inherits this session's
 model. Nothing else in your own session is checked. A
 copied install has no guard; every worktree's pre-push hook (`push-hook.sh`)
-still refuses those pushes. An agent that reports a guard
+still refuses those pushes, unless the profile sets `"push_hook": false`. An agent that reports a guard
 denial needs the user's decision: pass it on.
 
 ## 9. After the merge: the deploys

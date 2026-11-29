@@ -171,8 +171,13 @@ hide .env
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A pre-push hook in this worktree alone refuses force pushes, remote
 # deletions and pushes to a protected branch, then runs the project's own
-# hook (push-hook.sh). The list matches guard.py's.
-bash "$scripts/push-hook.sh" install "$wt" main master develop trunk "$(profile_get "$root" base || echo main)" >&2
+# hook (push-hook.sh). The list matches guard.py's. "push_hook": false in the
+# profile skips it, and with it the repository-wide extensions.worktreeConfig.
+if [ "$(profile_get "$root" push_hook)" = False ]; then
+  echo "push hook: off (push_hook: false in the profile)" >&2
+else
+  bash "$scripts/push-hook.sh" install "$wt" main master develop trunk "$(profile_get "$root" base || echo main)" >&2
+fi
 heavy="$scripts/heavy.sh" bg="$scripts/bg.sh" app="$scripts/app-check.sh"
 # Python on Windows cannot open Git Bash's /c/... form, so the coverage reader
 # gets the mixed C:/... form.
