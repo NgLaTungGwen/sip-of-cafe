@@ -19,6 +19,8 @@ import re
 import statistics
 import sys
 
+from metrics import effective_version
+
 
 def med(values):
     values = [v for v in values if v is not None]
@@ -108,6 +110,7 @@ def main(args):
             except ValueError:
                 continue
             if (row.get("start") or "") >= since:
+                row["skill_version"] = effective_version(row)
                 rows.append(row)
     if "--problems" in args:
         sys.stdout.write("\n".join(problems(rows)) + "\n")

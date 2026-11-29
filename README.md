@@ -120,6 +120,13 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.21.6:** one version. `VERSION` had stayed at 0.17.3 since 0.18.0
+  while `plugin.json` moved on, so every recorded run said 0.17.3, the guard
+  took every cached plugin copy for the running one, and the enhancer's ship
+  left `plugin.json` behind. Both files now say the same version (a test
+  checks it), and the ship sets both from the higher one. `runs.jsonl` keeps
+  its rows; `runs-summary.py` and the dashboard show a 0.17.3 run recorded
+  after 0.18.0's release as "0.17.3+" (0.17.3 or later).
 - **0.21.5:** a failed unit is fixed in place, never rebuilt, and a failing
   test is fixed until it passes. The gate policy is now "Fix it, then leave
   it out": a worker fixes only what the gate found, on the unit's own

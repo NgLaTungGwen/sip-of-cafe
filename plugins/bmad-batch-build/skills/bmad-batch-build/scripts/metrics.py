@@ -49,6 +49,21 @@ KEEP = ["start", "usd", "usd_by_role", "usd_idle_max", "mtok_in", "ktok_out", "m
         "scenario_pass_rate", "assert_edits", "escape_count"]
 
 
+# VERSION stayed at 0.17.3 while plugin.json went from 0.18.0 (released
+# 2026-11-22T14:06Z) to 0.21.5, so every run recorded in that time says
+# 0.17.3. runs.jsonl is left as it is; readers label those rows "0.17.3+"
+# (0.17.3 or a later release), so they don't pass for 0.17.3 runs.
+STALE_VERSION, STALE_FROM = "0.17.3", "2026-11-22T14:06"
+
+
+def effective_version(row):
+    """The row's skill version, with the stale 0.17.3 label corrected."""
+    v = row.get("skill_version")
+    if v == STALE_VERSION and (row.get("start") or "") >= STALE_FROM:
+        return STALE_VERSION + "+"
+    return v
+
+
 def store_dir():
     return os.environ.get("BMAD_RUNS_DIR") or os.path.expanduser("~/.claude/bmad-batch-runs")
 
@@ -109,6 +124,7 @@ def scrub(text, names=()):
 
 def run_row(r, inst, text, clear, names=()):
     out = {k: r.get(k) for k in KEEP}
+    out["skill_version"] = effective_version(r)
     hw = r.get("hardware") or {}
     j = r.get("journal") or {}
     out.update({
@@ -203,6 +219,9 @@ def import_bundles(paths):
         if b.get("schema") != SCHEMA:
             print(f"import: skipped {p}: schema {b.get('schema')}, this script reads {SCHEMA}")
             continue
+        # Bundles exported before 0.21.6 carry the stale label as it was.
+        for r in b.get("runs") or []:
+            r["skill_version"] = effective_version(r)
         bundles.append(b)
     # A run is (installation, session, slug): one session can hold several runs.
     # Each bundle replaces every row of the sessions it carries, so an older
