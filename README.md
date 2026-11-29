@@ -120,6 +120,17 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.21.9:** a thinner SKILL.md. The reviews after the PR opens, the
+  deploy check, the enhance step and the clean-up moved to
+  `references/after-the-run.md`. SKILL.md says when to read each one, so the
+  orchestrator no longer carries them through the whole run. The preflight
+  before launch is now `scripts/preflight.sh`. It checks Docker and Postgres
+  only when the project gets per-worktree test databases, and it reads a
+  profiled project's host and port from its `DATABASE_URL` instead of
+  assuming `127.0.0.1:55432`. The two empty section stubs (2 and 3) are one
+  line. The scripts that read the project profile now use the first Python 3
+  that runs (`python3`, `python`, `py`). Before this, a broken `python` ahead
+  of `python3` made them ignore the profile.
 - **0.21.8:** run limits.
   - A failing test still has no fixed round limit, but two fix rounds in a
     row that leave the same tests failing with the same error stop the

@@ -2,7 +2,14 @@
 # profile (profile.py). profile_get <root or worktree> <key> prints the value
 # and returns 0, or returns 1 when there is no profile or no such key, in which
 # case the script keeps its original behaviour.
-PROFILE_PY=$(command -v python || command -v python3)
+# The first Python 3 that runs: python3 can be the Windows Store stub, and
+# python can be missing (macOS) or Python 2. A stub ahead of a real Python made
+# every profile read fail, and the project's profile was ignored.
+PROFILE_PY=""
+for _c in python3 python py; do
+  command -v "$_c" >/dev/null 2>&1 && "$_c" -c 'import sys; sys.exit(sys.version_info[0] < 3)' 2>/dev/null && { PROFILE_PY=$_c; break; }
+done
+unset _c
 profile_get() {
   [ -n "$PROFILE_PY" ] || return 1
   local out
