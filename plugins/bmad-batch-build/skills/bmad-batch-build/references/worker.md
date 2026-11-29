@@ -86,7 +86,7 @@ code itself is written by the `<agents>haiku-implementer` agent that the worktre
   an intake leaves out the `Intake:`, `Risk:` and `Interface changes:` lines,
   the `--intake`, `--unit` and `--iface` arguments and the Intake section of
   the prompt.
-- `<template>`: the `DB-TEMPLATE` name from section 4 (`references/launch.md`); leave out
+- `<template>`: the `DB-TEMPLATE` name from section 2 (`references/launch.md`); leave out
   `--db-template` when it printed `none`
 - `<wt>`: `<root>/.claude/worktrees/<name>`
 - `<branch>`: the unit's branch
@@ -274,7 +274,7 @@ under Shared interfaces and `<iface>` has no entry for that unit and
 interface (`pinned interface '<symbol>' marked CHANGED with no approved
 entry ...`): the worker changed a pinned interface without an approved
 exception. A `STATUS: blocked-interface` reply is not gated: it is a failed
-unit that needs the user's decision on the interface (section 6, `references/gate.md`).
+unit that needs the user's decision on the interface (section 4, `references/gate.md`).
 
 The script prints `READY <commits>` or `NOT READY: <reasons>` for each unit.
 It checks the spec status (`done`, `built` or `in-review`), and the workflow's
@@ -302,7 +302,7 @@ merge.
 | Result | Meaning |
 |---|---|
 | `READY` | Ready to merge. |
-| `NOT READY` | Record the unit, the reasons and the spec path. A missing workflow trace or triage disposition means the worker skipped plan or review: its code is unreviewed. A missing reproduction, app check, acceptance test or coverage means its code is unverified. Section 6 (`references/gate.md`) decides what happens next. |
+| `NOT READY` | Record the unit, the reasons and the spec path. A missing workflow trace or triage disposition means the worker skipped plan or review: its code is unreviewed. A missing reproduction, app check, acceptance test or coverage means its code is unverified. Section 4 (`references/gate.md`) decides what happens next. |
 
 ## Lane mode
 

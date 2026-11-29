@@ -1,10 +1,10 @@
 # Report
 
 Read when the run ends: after the final synthesis, or when it is cancelled,
-stopped or left stuck (SKILL.md section 8). `<skill>`, `<root>`, `<runs>`,
+stopped or left stuck (SKILL.md section 6). `<skill>`, `<root>`, `<runs>`,
 `<slug>`, `<base>`, `<run branch>` and `<agents>` mean what SKILL.md says.
 
-## 8. Report
+## 6. Report
 
 First record the run's data, in one Bash call:
 

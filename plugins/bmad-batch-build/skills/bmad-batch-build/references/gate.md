@@ -1,11 +1,11 @@
 # Gate
 
-Read when the first unit comes back from its worker (SKILL.md section 6).
+Read when the first unit comes back from its worker (SKILL.md section 4).
 `<skill>`, `<root>`, `<runs>`, `<slug>`, `<base>`, `<run branch>` and
 `<agents>` mean what SKILL.md says; `<iwt>`, `<ibranch>`, `<intake>` and
 `<iface>` are as `launch.md` sets them.
 
-## 6. Gate
+## 4. Gate
 
 Apply the gate in `references/worker.md` to every unit, in one Bash call with
 `scripts/check-unit.sh`, and record the results in the run file. Every unit's

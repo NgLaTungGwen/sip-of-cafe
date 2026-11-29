@@ -1,10 +1,10 @@
 # Launch and run the waves
 
-Read after the freeze, before anything is created (SKILL.md sections 4 and 5).
+Read after the freeze, before anything is created (SKILL.md sections 2 and 3).
 `<skill>`, `<root>`, `<runs>`, `<slug>`, `<base>`, `<run branch>` and
 `<agents>` mean what SKILL.md says.
 
-## 4. Launch
+## 2. Launch
 
 The run's integration branch is `<ibranch>` = `<run branch>`. Its
 worktree `<iwt>` is the first worktree that holds it:
@@ -93,7 +93,7 @@ from the template (or, when that failed, created and migrated by the test
 setup). Workers and synthesis then run the DB suites side by side without
 deleting each other's rows. Never `cd` your own shell into a worktree.
 
-## 5. Run the waves
+## 3. Run the waves
 
 Work through the waves in order. Within a wave:
 
@@ -106,10 +106,10 @@ Work through the waves in order. Within a wave:
   `SKILL ISSUES` entry other than `none`, from workers and synthesis alike, to
   its own run-file line `SKILL ISSUE: <unit or synthesis>: <entry>`; step 8
   records them for fixing the skill. Then gate
-  every unit (section 6) against the wave's base.
+  every unit (section 4) against the wave's base.
 - **Lane wave:** send one worker at a time in `<iwt>`, with the lane prompt.
   When a worker returns, record its reply and gate its unit straight away
-  (section 6, with its base) before sending the next.
+  (section 4, with its base) before sending the next.
 
 A wave's **base** is where its units start. For wave 1 that is `origin/<base>`.
 For a later wave it is `<ibranch>` as the previous wave left it: record
@@ -118,13 +118,13 @@ parallel wave prepare their worktree from that base (`--base <ibranch>` in
 their step 0). Workers in any later wave get the "Already on the branch" list:
 each earlier unit's title, spec path and `INTERFACES` line.
 
-**Between waves.** Synthesis (section 7) runs with `<final>` = `no` after a
+**Between waves.** Synthesis (section 5) runs with `<final>` = `no` after a
 parallel wave, to merge it, and before a parallel wave, so that the wave
 branches off a verified base. It merges what there is to merge, verifies
 `<ibranch>` and replies `RESULT: wave-green`. One synthesis covers both cases
 when a parallel wave follows another. Between two lane waves the unit gates
 are enough, as in a plain lane run. If the wave synthesis replies `stuck`,
-ask as section 7 describes before starting the next wave.
+ask as section 5 describes before starting the next wave.
 
 Before each wave after the first, re-estimate the units still to run from
 the ones that finished, in one Bash call:
@@ -167,7 +167,7 @@ message.
 finished. A budget stops a stuck agent; it isn't meant to be hit. A worker
 reply without its `SPEC:`/`STATUS:` lines means the worker ran out. Gate the
 unit anyway, because its branch may hold usable commits, and record "turn
-budget" as the reason. Section 6 then decides what happens next.
+budget" as the reason. Section 4 then decides what happens next.
 
 **Background agents and early hand-backs.** With fork mode on (setup's
 `FORK on`), Claude Code starts every subagent in the background, so your

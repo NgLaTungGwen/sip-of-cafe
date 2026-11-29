@@ -46,25 +46,25 @@ offer **Build directly (Recommended)** as the first option, ahead of approve,
 adjust and cancel. Building directly means:
 
 - run `intake.py freeze` as below, then no synthesis agent;
-- run section 4 (launch) with every unit in **one lane**, in dependency
+- run section 2 (launch) with every unit in **one lane**, in dependency
   order, whatever mode the plan chose: `<iwt>` is
   `<root>/.claude/worktrees/<slug>` on `<run branch>` from `origin/<base>`
   (never the local `<base>`, which may be stale). Dispatch one
   `<agents>bmad-batch-worker` per unit, one at a time, with the lane prompts
   of `<skill>/references/worker.md` ("Lane mode"), and gate each unit as
-  section 6 says;
+  section 4 says;
 - **the units keep the run's models.** Each worker runs on Sonnet, its
   planner on Opus, its coder on Haiku and its reviews on Sonnet, exactly as
   in a batch run. Never build or review a unit in this session, and never
   launch a subagent for one without a run agent type or a `model`: either
-  runs the whole build on this session's model. The guard (section 8,
+  runs the whole build on this session's model. The guard (section 6,
   "Safety guard") denies such an `Agent` call when its prompt names a batch
   worktree;
 - after the last gate, verify `<iwt>` once, in the background, as
   `<skill>/references/synthesis.md` section 3 does, and check the intake's
-  acceptance criteria and verification scenarios; then open one PR as its
-  section 4 describes, link the tickets as its section 5 does unless
-  `TICKETS off`, and report as in section 8.
+  acceptance criteria and verification scenarios; then open one PR as
+  section 4 of `synthesis.md` describes, link the tickets as section 5 of
+  `synthesis.md` does unless `TICKETS off`, and report as in section 6.
 
 Approving it still approves the new tickets.
 
@@ -83,7 +83,7 @@ call holds no other question.
 **Adjust** is the one way back: change the intake (it is not frozen yet), run
 `check`, `to-plan`, `plan-waves.py` and the `Set mode` command again, and ask
 again. Iterate until the user approves. The approval waits for a real answer
-("How to ask" in SKILL.md). **Cancel** ends the run: record it (section 8).
+("How to ask" in SKILL.md). **Cancel** ends the run: record it (section 6).
 
 ### Asking for approval: the plan page
 
@@ -187,7 +187,7 @@ freeze: `intake.py verify` then prints `FROZEN changed`.
 
 **After approval** run to the end without asking, except for the real failures
 that "How to ask" in SKILL.md names: a blocked or `blocked-interface` unit, a
-failed unit that later units build on (section 6), a failed unit under **Ask
+failed unit that later units build on (section 4), a failed unit under **Ask
 me**, a destructive or irreversible decision, and a stuck synthesis (section
 7). Never ask to
 clarify a requirement: decide it from the intake, and record a change the run
