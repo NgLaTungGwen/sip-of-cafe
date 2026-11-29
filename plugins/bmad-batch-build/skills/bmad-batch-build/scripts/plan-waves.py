@@ -175,8 +175,9 @@ import statistics
 import sys
 
 from estimate import (BEAT_MIN, COLD_UNITS, DEFAULT, DEFAULT_KIND, DRIFT_KEEP, SPREAD_CAP, calibration,
-                      command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model, order_stat, read_jsonl, read_profile, samples_of,
-                      save_model, size_key, stack_of, stacks, unit_minutes)
+                      command_minutes, drifting, errors, file_lines, fixed_cost, gate, is_suite, kind_of, load_model,
+                      order_stat, read_jsonl, read_profile, samples_of, save_model, size_key, stack_of, stacks,
+                      unit_minutes)
 
 WARM = 10        # saved per lane unit after the first
 MERGE = 50       # a parallel wave's merge and verify
@@ -883,7 +884,8 @@ def main(args):
         print(f"Planner: sonnet for unit {', '.join(on_sonnet)} (S, low risk; profile sonnet_planner); "
               "opus for the rest.")
     data.update({"waves": result["waves"], "mode": result["mode"], "estimate": result["estimate"],
-                 "estimate_p80": p80, "unit_minutes_used": model["size"][DEFAULT_KIND], "advice": advice, "split": split,
+                 "estimate_p80": p80, "unit_minutes_used": model["size"][DEFAULT_KIND], "advice": advice,
+                 "split": split,
                  "critical_path": {"units": path_ids, "minutes": path_min}, "stragglers": risks,
                  "confidence": {"state": state, "measured": model["measured"], "project": project}, "root": root,
                  "unit_estimates": {str(u["id"]): dict(unit_est[u["id"]], planner=planners[u["id"]])

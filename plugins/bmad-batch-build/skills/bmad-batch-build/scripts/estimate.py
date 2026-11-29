@@ -302,21 +302,22 @@ def pooled(prior, got):
     return (w * statistics.median(got) + K * prior) / (w + K)
 
 
-def calibration(project=None, rows=None, fixed=None, stack=None, stacks=None):
+def calibration(project=None, rows=None, fixed=None, stack=None, project_stacks=None):
     """The model of one project's unit minutes: size minutes and minutes per
     item of each kind, the minutes before the first item (the measured fixed
     cost when there is one, fitted once there are FIT_MIN units), p80/p50,
     the project's confidence state, drift and accuracy gate, and whether its
     estimates may cut a unit. Only this project's own units train it (only
-    the latest DRIFT_KEEP while it drifts); other projects whose profile stack is the same (stacks maps project
-    -> stack, stack is this one's) give its kinds a weak prior, each kind
-    only from units of the same kind."""
+    the latest DRIFT_KEEP while it drifts); other projects whose profile
+    stack is the same (project_stacks maps project -> stack, stack is this
+    one's) give its kinds a weak prior, each kind only from units of the
+    same kind."""
     samples = samples_of(read_jsonl("runs.jsonl") if rows is None else rows)
     own = [s for s in samples if project and s["project"] == project]
     drift = drifting(own)
     # A drifting project trains on its latest units only.
     mine = own[-DRIFT_KEEP:] if drift else own
-    pool = [s for s in samples if s["project"] != project and similar(stack, (stacks or {}).get(s["project"]))]
+    pool = [s for s in samples if s["project"] != project and similar(stack, (project_stacks or {}).get(s["project"]))]
     base, base_source = (fixed, "measured fixed cost") if fixed else (BASE_ITEMS, "default")
     fitted = {}
     with_items = [s for s in mine if s["items"]][-FIT_WINDOW:]
@@ -346,11 +347,11 @@ def calibration(project=None, rows=None, fixed=None, stack=None, stacks=None):
         g, p = rates(pool, kind), rates(mine, kind)
         rate[kind] = max(blend(pooled(prior, g), p), RATE_FLOOR)
         rate_source[kind] = source(g, p)
-    state = confidence(own)
+    state, verdict = confidence(own), gate(own)
     model = {"size": size, "size_source": size_source, "base": base, "base_source": base_source, "rate": rate,
-             "rate_source": rate_source, "state": state, "measured": len(own), "drift": drift, "gate": gate(own),
+             "rate_source": rate_source, "state": state, "measured": len(own), "drift": drift, "gate": verdict,
              # The estimates may cut a unit only once measured, and never while they lose to the baseline.
-             "cut": state != "cold" and gate(own) != "worse"}
+             "cut": state != "cold" and verdict != "worse"}
     model["spread"] = COLD_SPREAD
     if model["state"] != "cold":
         # How far this project's units ran past what the model says of them.

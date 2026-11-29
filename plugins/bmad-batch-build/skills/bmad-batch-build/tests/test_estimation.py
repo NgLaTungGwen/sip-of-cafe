@@ -312,7 +312,8 @@ class SimilarProjects(unittest.TestCase):
     sonar_acs = item_units("sonar", "ac", 40, 2, [20] * 12)
 
     def model(self, rows, stack, sonar_stack):
-        return est.calibration("feature", [rows], stack=est.stack_of(stack), stacks={"sonar": est.stack_of(sonar_stack)})
+        return est.calibration("feature", [rows], stack=est.stack_of(stack),
+                               project_stacks={"sonar": est.stack_of(sonar_stack)})
 
     def test_another_stack_contributes_nothing(self):
         alone = est.calibration("feature", [], stack=est.stack_of(BUN))
