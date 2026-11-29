@@ -137,6 +137,8 @@ def role(meta, first):
         return "explore"
     if agent == "bmad-batch-planner" or "bmad-batch-planner.md and follow it" in first:
         return "planner"
+    if agent == "bmad-batch-scenario-writer" or "bmad-batch-scenario-writer.md and follow it" in first:
+        return "scenario"
     if "synthesis" in agent or "ynthesis" in meta.get("description", ""):
         return "synthesis"
     if "worker" in agent or "Build Auto worker" in first:

@@ -2140,6 +2140,17 @@ class Roles(unittest.TestCase):
             self.assertEqual(mod.role({"spawnDepth": 2, "agentType": "bmad-batch-planner"}, "{}"), "planner")
             self.assertEqual(mod.role({"spawnDepth": 2, "agentType": "general-purpose"}, fallback), "planner")
 
+    def test_the_scenario_writer_has_its_own_role(self):
+        # The orchestrator launches it (depth 1), so its cost landed on "other".
+        fallback = json.dumps({"message": {"content": "First read /s/agents/bmad-batch-scenario-writer.md and follow it as your standing instructions."}})
+        for mod in (load("cost_report", "cost-report.py"), journal):
+            self.assertEqual(mod.role({"spawnDepth": 1, "agentType": "bmad-batch-scenario-writer"}, "{}"), "scenario")
+            self.assertEqual(mod.role({"spawnDepth": 1, "agentType": "general-purpose"}, fallback), "scenario")
+        dash = open(os.path.join(DASHBOARD_DIR, "assets", "dashboard.html"), encoding="utf-8").read()
+        roles = json.loads("[" + re.search(r"var ROLES = \[(.*?)\]", dash).group(1) + "]")
+        self.assertIn("scenario", roles)
+        self.assertIn('scenario: "Scenario writer"', dash)
+
     def test_a_sonnet_planner_is_told_apart_by_its_model(self):
         cost = load("cost_report", "cost-report.py")
         turn = lambda model: {"type": "assistant", "message": {"model": model, "content": []}}
