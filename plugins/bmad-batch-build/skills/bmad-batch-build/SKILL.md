@@ -100,6 +100,8 @@ can go. Keep its lines:
 - `PR az`, `PR gh` or `PR none (...)`: pass it to synthesis as `<pr>`.
 - `AGENTS note: ...`: a project copy of an agent differs from the shipped one
   and was kept; pass that line on to the user.
+- `GUARD off (...)`: a copied install has no safety guard; put the line in
+  the approval message as one line.
 - `FORK on (...)`: Claude Code's fork mode starts every subagent in the
   background. The run still works (workers and synthesis wait on `bg.sh`
   instead of ending their turn), but put the line's fix in the approval
@@ -1157,8 +1159,10 @@ run's $318:
 
 ### Safety guard
 
-The plugin's `hooks/hooks.json` runs `scripts/guard.py` before every shell
-command and file edit. For the run's agents (and any agent working inside a
+The plugin's `hooks/hooks.json` runs `scripts/guard.py` (through `guard.sh`,
+which finds a Python) before every shell command and file edit. If the guard
+can't run or fails on a call by one of the run's agents, it denies the call;
+`setup.sh` checks it works before a run (`GUARD`). For the run's agents (and any agent working inside a
 batch worktree) it denies what must stay with the user: changing the main
 checkout, force pushes or pushes to a protected branch, merging or
 completing a PR, starting or approving pipelines and deploys, infrastructure

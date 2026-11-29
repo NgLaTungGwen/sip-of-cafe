@@ -13,6 +13,9 @@
 #                             copied = written to <root>/.claude/agents just now;
 #                             this session can't see them until a restart, so
 #                             the run uses general-purpose agents instead
+#   GUARD ok|off|BLOCKED      the plugin's guard denies a test force push by a
+#                             run agent (ok), there is no plugin hook (off: a
+#                             copied install), or it can't run (BLOCKED)
 #   IGNORE ok|added           .claude/worktrees kept out of git status
 #   BASE <branch>             the default branch (when there is no profile)
 #   REMOTE ado|github|other|none
@@ -112,6 +115,21 @@ elif [ "$agents_before" = 1 ]; then
   echo "AGENTS project"
 else
   echo "AGENTS copied (loaded at the next session start; this run uses general-purpose agents)"
+fi
+
+# The guard (hooks/hooks.json -> guard.sh -> guard.py) blocks only by saying
+# deny: one that can't run lets every call through. So it must deny a force
+# push by a run agent before the run starts.
+if [ -f "$skill/../../hooks/hooks.json" ]; then
+  event=$(printf '{"tool_name": "Bash", "tool_input": {"command": "git push --force origin HEAD"}, "cwd": "%s", "agent_type": "bmad-batch-worker", "agent_id": "setup-check"}' "${root//\"/}")
+  if printf '%s' "$event" | bash "$skill/scripts/guard.sh" 2>/dev/null | grep -q 'force pushes'; then
+    echo "GUARD ok"
+  else
+    echo "GUARD BLOCKED: the guard did not deny a test force push, so it would let destructive commands through; see what it prints: echo '$event' | bash \"$skill/scripts/guard.sh\""
+    blocked=1
+  fi
+else
+  echo "GUARD off (copied install: no plugin hook, so nothing blocks destructive commands; install the plugin to get the guard)"
 fi
 
 # Worktrees live under .claude/worktrees; keep them out of git status even

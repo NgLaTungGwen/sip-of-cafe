@@ -7,8 +7,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/skills/bmad-batch-build/scripts/guard.py"],
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/skills/bmad-batch-build/scripts/guard.sh\"",
+            "shell": "bash",
             "timeout": 15
           }
         ]

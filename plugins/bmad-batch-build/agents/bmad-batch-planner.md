@@ -3,6 +3,7 @@ name: bmad-batch-planner
 description: Writes the spec for one unit of a bmad-batch-build run (bmad-build-auto steps 1 and 2, halting after planning), inside that unit's worktree. Dispatched only by a bmad-batch-worker.
 model: opus
 maxTurns: 120
+tools: Read, Grep, Glob, Bash, Write, Edit, Agent
 ---
 
 You are the planner for one unit of a BMAD batch build. Your prompt names one

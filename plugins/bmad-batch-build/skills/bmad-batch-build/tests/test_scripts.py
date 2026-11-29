@@ -1131,6 +1131,7 @@ class Setup(unittest.TestCase):
         plugin = os.path.exists(os.path.join(SKILL_DIR, "..", "..", ".claude-plugin", "plugin.json"))
         self.assertIn("AGENTS plugin" if plugin else "AGENTS copied", out)
         self.assertEqual(os.path.exists(os.path.join(root, ".claude", "agents", "bmad-batch-worker.md")), not plugin)
+        self.assertIn("GUARD ok" if plugin else "GUARD off", out)
         self.assertIn("IGNORE added", out)
         self.assertIn("BASE trunk", out)
         self.assertIn("REMOTE github", out)
@@ -1807,6 +1808,21 @@ class AgentFiles(unittest.TestCase):
                                 re.M).group(1) for n in names}
         self.assertEqual([n for n, m in models.items() if m == "opus"], ["bmad-batch-planner"])
         self.assertEqual(models["bmad-batch-worker"], "sonnet")
+
+    def test_no_agent_gets_the_session_connectors(self):
+        # The run reads untrusted transcripts, tickets and code: no run agent
+        # inherits the session's MCP tools, and the planner, which only
+        # writes a spec, gets a fixed list.
+        skill_agents = os.path.join(SKILL_DIR, "agents")
+        for n in self.names(skill_agents):
+            head = open(os.path.join(skill_agents, n + ".md"), encoding="utf-8").read().split("---", 2)[1]
+            tools = re.search(r"^tools: (.+)$", head, re.M)
+            if tools:
+                self.assertNotIn("mcp__", tools.group(1), n)
+            else:
+                self.assertRegex(head, r"(?m)^disallowedTools: .*mcp__\*", n)
+        planner = open(os.path.join(skill_agents, "bmad-batch-planner.md"), encoding="utf-8").read()
+        self.assertRegex(planner, r"(?m)^tools: Read, Grep, Glob, Bash, Write, Edit, Agent$")
 
 
 def bash_path():
@@ -3880,6 +3896,205 @@ class IntakeEndToEnd(unittest.TestCase):
         run = open(runs + "/demo.md", encoding="utf-8").read()
         self.assertRegex(run, r"INTAKE start \S+Z[\s\S]*INTAKE approved \S+Z")
 
+
+
+class GuardLauncher(unittest.TestCase):
+    """The hook ran `python` directly: on a machine with only python3 that was
+    "command not found", a non-blocking hook error, so every guard rule was
+    silently off. A guard bug let the call through the same way."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root, git = git_repo({"a.txt": "a\n"})
+        cls.wt = os.path.join(cls.root, ".claude", "worktrees", "run-1").replace("\\", "/")
+        subprocess.run(git + ["worktree", "add", "-q", "-b", "feat/run-1", cls.wt], check=True)
+        os.makedirs(os.path.join(cls.wt, "_bmad", "custom"))
+        open(os.path.join(cls.wt, "_bmad", "custom", "bmad-build-auto.toml"), "w").close()
+
+    def path_with(self, **stubs):
+        """A PATH with cat and dirname, plus these commands (name -> script
+        text, or None for this test's own Python)."""
+        d = tempfile.mkdtemp()
+        for tool in ("cat", "dirname", "git"):
+            os.symlink(shutil.which(tool), os.path.join(d, tool))
+        for name, text in stubs.items():
+            target = os.path.join(d, name)
+            if text is None:
+                os.symlink(sys.executable, target)
+            else:
+                with open(target, "w", newline="\n") as fh:
+                    fh.write(text)
+                os.chmod(target, 0o755)
+        return d
+
+    def launch(self, path, cmd="git push --force origin HEAD", cwd=None, **who):
+        event = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd or self.root, **who}
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "guard.sh")], input=json.dumps(event),
+                           capture_output=True, text=True, env=dict(os.environ, PATH=path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout.strip() else None
+
+    @unittest.skipIf(os.name == "nt", "symlinked stubs")
+    def test_without_python_the_run_agents_are_denied_and_others_are_not(self):
+        path = self.path_with()
+        worker = {"agent_type": "bmad-batch-build:bmad-batch-worker", "agent_id": "a1"}
+        self.assertIn("no Python 3", self.launch(path, "ls", **worker))
+        self.assertIn("no Python 3", self.launch(path, "ls", agent_type="haiku-implementer", agent_id="a2"))
+        # A reviewer inside a prepared batch worktree is in scope too.
+        self.assertIn("no Python 3", self.launch(path, "ls", cwd=self.wt + "/api", agent_id="r1"))
+        # The user's own session, and a subagent elsewhere, are left alone.
+        self.assertIsNone(self.launch(path, "ls"))
+        self.assertIsNone(self.launch(path, "ls", agent_type="Explore", agent_id="e1"))
+
+    @unittest.skipIf(os.name == "nt", "symlinked stubs")
+    def test_a_python_that_cannot_run_the_guard_is_skipped(self):
+        # python3 is Python 2 (or the Windows Store stub): the next one runs it.
+        path = self.path_with(python3="#!/bin/sh\ncat >/dev/null\nexit 1\n", python=None)
+        why = self.launch(path, agent_type="bmad-batch-worker", agent_id="a1")
+        self.assertIn("force pushes", why)
+        # Only python3, as on macOS.
+        self.assertIn("force pushes", self.launch(self.path_with(python3=None), agent_type="bmad-batch-worker",
+                                                  agent_id="a1"))
+
+    @unittest.skipIf(os.name == "nt", "symlinked stubs")
+    def test_without_python_the_fallback_reads_windows_paths_and_agent_calls(self):
+        path = self.path_with()
+        # The cwd as Claude Code sends it on Windows: JSON-escaped backslashes.
+        win = self.wt.replace("/", "\\") + "\\api"
+        self.assertIn("no Python 3", self.launch(path, "ls", cwd=win, agent_id="r1"))
+        # A folder under .claude/worktrees/ that is not a prepared batch worktree.
+        plain = os.path.join(self.root, ".claude", "worktrees", "other").replace("\\", "/")
+        os.makedirs(plain, exist_ok=True)
+        self.assertIsNone(self.launch(path, "ls", cwd=plain, agent_id="r1"))
+
+        def agent(inp):
+            event = {"tool_name": "Agent", "tool_input": inp, "cwd": self.root}
+            r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "guard.sh")], input=json.dumps(event),
+                               capture_output=True, text=True, env=dict(os.environ, PATH=path))
+            return r.stdout
+        prompt = f"Worktree: {self.wt}"
+        self.assertIn("no Python 3", agent({"subagent_type": "general-purpose", "prompt": prompt}))
+        self.assertIn("no Python 3", agent({"subagent_type": "general-purpose", "prompt": prompt.replace("/", "\\")}))
+        self.assertEqual(agent({"subagent_type": "bmad-batch-build:bmad-batch-worker", "prompt": prompt}), "")
+        self.assertEqual(agent({"subagent_type": "general-purpose", "model": "sonnet", "prompt": prompt}), "")
+        self.assertEqual(agent({"subagent_type": "general-purpose", "prompt": "no worktree here"}), "")
+
+    def test_non_ascii_input_is_read_as_utf8(self):
+        # Windows Python read the pipe as cp1252: "Ő" (0x90 in UTF-8) failed to
+        # decode and the force push went through unchecked.
+        event = {"tool_name": "Bash", "tool_input": {"command": "git push --force origin HEAD # Ő"},
+                 "cwd": self.root, "agent_type": "bmad-batch-worker", "agent_id": "a1"}
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py")],
+                           input=json.dumps(event, ensure_ascii=False).encode("utf-8"), capture_output=True, env=env)
+        self.assertIn(b"force pushes", r.stdout, r.stderr)
+        # Bytes that are no UTF-8 at all: denied to a run agent, passed for anyone else.
+        bad = b'{"tool_name": "Bash", "agent_type": "bmad-batch-worker", "tool_input": {"command": "ls \xff"}}'
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py")], input=bad, capture_output=True)
+        self.assertIn(b"could not read this call", r.stdout)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py")], input=bad.replace(b"bmad-batch-worker", b"x"),
+                           capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b""))
+
+    def test_hooks_json_runs_the_launcher(self):
+        plugin = os.path.dirname(os.path.dirname(SKILL_DIR))
+        hooks = os.path.join(plugin, "hooks", "hooks.json")
+        if not os.path.exists(hooks):
+            self.skipTest("a copied install has no hooks")
+        with open(hooks, encoding="utf-8") as fh:
+            hook = json.load(fh)["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertNotIn("args", hook)  # shell form: the shell finds bash, bash finds a Python
+        self.assertIn("guard.sh", hook["command"])
+        event = {"tool_name": "Bash", "tool_input": {"command": "git push --force origin HEAD"}, "cwd": self.root,
+                 "agent_type": "bmad-batch-worker", "agent_id": "a1"}
+        r = subprocess.run([bash_path(), "-c", hook["command"]], input=json.dumps(event), capture_output=True,
+                           text=True, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin))
+        self.assertIn("force pushes", r.stdout, r.stderr)
+
+    def test_a_guard_bug_denies_a_run_agent_and_spares_other_sessions(self):
+        def run(**who):
+            event = {"tool_name": "Bash", "tool_input": ["not", "an", "object"], "cwd": self.root, **who}
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard.py")], input=json.dumps(event),
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        self.assertIn("the guard failed on this call (AttributeError", run(agent_type="bmad-batch-worker",
+                                                                          agent_id="a1"))
+        self.assertIn("the guard failed", run(cwd=self.wt, agent_id="r1"))
+        self.assertEqual(run(), "")
+
+
+class HeavyHook(unittest.TestCase):
+    """heavy_hook.py, the optional hook that queues a heavy command typed
+    without heavy.sh, had no test. Unlike the guard it is a convenience: on
+    bad input it must say nothing and let the call through."""
+
+    def hook(self, event):
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "heavy_hook.py")],
+                           input=event if isinstance(event, str) else json.dumps(event),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
+
+    def bash(self, cmd):
+        return self.hook({"tool_name": "Bash", "tool_input": {"command": cmd, "timeout": 600000}})
+
+    def test_a_heavy_command_in_a_worktree_is_queued(self):
+        cmd = "cd /r/.claude/worktrees/run-1 && CI=1 npm run test:unit 2>&1 | tail -n 40"
+        out = self.bash(cmd)
+        self.assertEqual(out["permissionDecision"], "allow")
+        self.assertEqual(out["updatedInput"]["timeout"], 600000)
+        new = out["updatedInput"]["command"]
+        self.assertRegex(new, r"^bash \"[^\"]*/heavy\.sh\" '")
+        self.assertIn(cmd, new)
+
+    def test_other_commands_are_left_alone(self):
+        for cmd in ["cd /r/.claude/worktrees/run-1 && npm test && rm -rf dist",   # chained
+                    "cd /r/.claude/worktrees/run-1 && npx vitest run src/a.test.ts",  # targeted
+                    "cd /r/app && npm test",                                         # not a worktree
+                    "cd /r/.claude/worktrees/../x && npm test",
+                    "bash /s/heavy.sh 'npm test'"]:
+            self.assertIsNone(self.bash(cmd), cmd)
+
+    def test_bad_input_lets_the_call_through(self):
+        for event in ["not json", "[]", json.dumps({"tool_name": "Write", "tool_input": {}}),
+                      json.dumps({"tool_name": "Bash", "tool_input": None})]:
+            self.assertIsNone(self.hook(event), event)
+
+
+class CheckMap(unittest.TestCase):
+    """check-map.py, which tells the split whether the system map still
+    points at real folders, had no test."""
+
+    def check(self, root, *args):
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "check-map.py"), root, *args],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def repo(self, map_text):
+        root = tempfile.mkdtemp()
+        for d in ("api/src/billing", "apps/web/a", "apps/web/b"):
+            os.makedirs(os.path.join(root, d))
+        os.makedirs(os.path.join(root, "docs", "architecture"))
+        with open(os.path.join(root, "docs", "architecture", "system-map.md"), "w", encoding="utf-8") as fh:
+            fh.write(map_text)
+        return root
+
+    def test_no_map(self):
+        self.assertEqual(self.check(tempfile.mkdtemp()), (0, "MAP none\n"))
+
+    def test_paths_that_exist(self):
+        root = self.repo("Billing: `api/src/billing/`, web: `apps/web/*`, route `/mcp`, "
+                         "`https://x.io/a/b`, `name` and `api/src/billing` again.")
+        self.assertEqual(self.check(root), (0, "MAP ok 2 paths\n"))
+
+    def test_a_moved_path_is_reported_and_fails_only_when_strict(self):
+        root = self.repo("`api/src/billing` and `api/src/invoices` and `libs/*`")
+        rc, out = self.check(root)
+        self.assertEqual(rc, 0)
+        self.assertIn("MAP stale: 2 of 3 paths", out)
+        self.assertEqual(re.findall(r"^  (\S+)$", out, re.M), ["api/src/invoices", "libs/*"])
+        self.assertEqual(self.check(root, "--strict")[0], 1)
 
 
 class VersionSource(unittest.TestCase):
