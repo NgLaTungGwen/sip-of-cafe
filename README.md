@@ -120,6 +120,17 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.1:** portable by default. The Postgres server, container, database
+  prefix and suffix, grants and branch naming are profile keys
+  (`database.*`, `branch_pattern`, `profile.py branch`); projects without a
+  profile keep the old defaults. Every batch worktree gets its own pre-push
+  hook that refuses force pushes, remote deletions and pushes to protected
+  branches, then runs the project's own hooks (`"push_hook": false` turns it
+  off); the README describes the server-side protection and token scopes
+  that hold beyond both layers. heavy.sh measures memory and CPU stalls on
+  macOS, and setup.sh prints a MACHINE line. A PowerShell-only session pipes
+  commands to `ps-bash.sh` instead of hand-quoting `bash -c`. Incident
+  history moved out of the prompts into RATIONALE.md.
 - **0.22.0:** ships can be undone, and failures leave a trail.
   `ship-enhancement.sh --rollback [<version>]` brings an earlier release
   back as a new version, through the same self-test, push and install, and
