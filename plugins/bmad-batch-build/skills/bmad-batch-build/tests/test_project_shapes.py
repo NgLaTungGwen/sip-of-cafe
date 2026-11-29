@@ -170,7 +170,7 @@ class Prebuild(Repo):
         self.w("api/package.json", {"name": "api", "scripts": {"codegen": "graphql-codegen", "db:generate": "drizzle-kit generate",
                                                                "gen:watch": "x --watch", "contracts:check": "x --check"},
                                     "dependencies": {"@contoso/types": "1", "@prisma/client": "5"}})
-        self.w("web/package.json", {"name": "web", "scripts": {"contracts:sync": "node scripts/sync.mjs"},
+        self.w("web/package.json", {"name": "web", "scripts": {"contracts:sync": "node scripts/sync.mjs", "sync": "rsync -a x y"},
                                     "dependencies": {"@contoso/types": "1"}})
         self.w("Makefile", "codegen:\n\tpython gen.py\nX := 1\n")
         prof = self.detect()
@@ -186,7 +186,7 @@ class Prebuild(Repo):
         self.assertIn(sync, prof["after_merge"])
         self.assertNotIn(sync, prof["install"])
         cmds = " ".join(s["cmd"] for s in prof["after_merge"])
-        for not_codegen in ("db:generate", "gen:watch", "contracts:check"):
+        for not_codegen in ("db:generate", "gen:watch", "contracts:check", "run sync"):
             self.assertNotIn(not_codegen, cmds)
 
     def test_a_single_package_app_gets_no_prebuild(self):

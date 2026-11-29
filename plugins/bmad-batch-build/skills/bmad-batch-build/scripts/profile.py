@@ -240,10 +240,10 @@ def node_dirs(root):
 # fresh worktree does not have until the package is built.
 BUILD_OUT = ("dist", "build", "lib", "out")
 # A package script that regenerates code: codegen, generate, gen, or one ending
-# in :codegen, :generate, :gen or :sync. A name starting with db or naming a
-# migration (db:generate writes migration files) and a --watch or --check run
-# are not.
-CODEGEN = re.compile(r"^(codegen|generate|gen|sync)$|[:_-](codegen|generate|gen|sync)$")
+# in :codegen, :generate, :gen or :sync (a bare "sync" can be anything). A
+# name starting with db or naming a migration (db:generate writes migration
+# files) and a --watch or --check run are not.
+CODEGEN = re.compile(r"^(codegen|generate|gen)$|[:_-](codegen|generate|gen|sync)$")
 NOT_CODEGEN = re.compile(r"^db\b|^db[:_-]|migrat")
 # The command that runs a package's binary, per package manager.
 EXEC = {"npm": "npx", "pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx"}
