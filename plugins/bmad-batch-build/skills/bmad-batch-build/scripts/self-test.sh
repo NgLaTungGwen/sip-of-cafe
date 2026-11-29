@@ -17,6 +17,9 @@ set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 skill="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 py=$(command -v python || command -v python3)
+# The interpreter itself, not a version-manager shim: the tests below run
+# with a throwaway HOME, where a shim can't find its configuration.
+py=$("$py" -c 'import sys; print(sys.executable)')
 fail=0
 
 for f in "$skill"/scripts/*.sh; do
@@ -27,8 +30,16 @@ for f in "$skill"/scripts/*.py "$skill"/tests/*.py; do
 done
 find "$skill" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null
 
+# Each test module isolates itself (tests/isolation.py); this also covers a
+# module that forgets to. The project checks further down keep the real HOME,
+# where Node and its caches live.
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+: > "$home/.gitconfig"
 for t in "$skill"/tests/test_*.py; do
-  out=$(SELF_TEST_BASH="$BASH" "$py" -W ignore "$t" 2>&1)
+  out=$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+        HOME="$home" USERPROFILE="$home" GIT_CONFIG_GLOBAL="$home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+        SELF_TEST_BASH="$BASH" "$py" -W ignore "$t" 2>&1)
   if [ $? -eq 0 ]; then
     echo "$(basename "$t"): $(echo "$out" | grep -m1 '^Ran ')"
   else
