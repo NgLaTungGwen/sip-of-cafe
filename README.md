@@ -120,6 +120,17 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.2:** the unit gate checks quality, not just traces
+  (`gate_quality.py`). baseline_revision must be a real commit on the
+  branch. Every review finding needs a disposition: a reject gives its
+  reason, a defer has a ticket or a `deferred:` entry. Every AC of the unit
+  must be named by a test the unit changed (skipped in projects without
+  tests). A fresh lcov must cover at least 80% of the changed lines. Holdout
+  scenarios now come from a separate Sonnet scenario writer
+  (`bmad-batch-scenario-writer`) that sees only the prompt, before any AC is
+  drafted; the intake isn't ready until its scenarios match that writer's
+  file, and workers still never see them. Synthesis escapes show in the
+  journal as gate escapes.
 - **0.22.1:** portable by default. The Postgres server, container, database
   prefix and suffix, grants and branch naming are profile keys
   (`database.*`, `branch_pattern`, `profile.py branch`); projects without a
