@@ -20,10 +20,13 @@ BASE_ITEMS = 40      # minutes before the first item (worktree, install, spec, p
 KIND_RATE = {"finding": 2.2, "ac": 10.0, "bug": 8.0, "refactor": 5.0}
 DEFAULT_KIND = "ac"  # a unit or recorded unit with no kind: a feature or change, delivering ACs
 RATE_FLOOR = 0.5     # the fewest minutes per item, however fast the recorded units were
-FIT_MIN = 8          # a project's measured units with items before its own base and rates are fitted
+FIT_MIN = 8          # a project's measured units with items (and no big file) before its own base and rates are fitted
 FIT_WINDOW = 60      # the latest such units a fit uses: recent, and the pairwise slopes stay cheap
 BIG_FILE = 2500      # lines
-BIG_FILE_MIN = 30    # minutes per 1000 lines over BIG_FILE (6500 lines -> 315 min at 64 items)
+BIG_FILE_MIN = 30    # minutes per 1000 lines over BIG_FILE (6500 lines -> 315 min at 64 items): the prior
+# Units with big files (big_lines > 0) a project needs before its own big-file
+# rate is fitted: a rate from fewer is one or two odd units, not the project.
+BIG_FIT_MIN = 5
 POOL_WEIGHT = 3      # the most units a similar project's values count for: a weak prior, at most half
 COLD_UNITS = 3       # measured units of a project before its estimates may cut a unit (below: cold)
 CALIBRATED_UNITS = 10  # more measured units than this, and beating the baseline, make a project calibrated
@@ -76,8 +79,10 @@ def samples_of(rows):
                 continue
             size, minutes = size_key(u), number(u.get("min"))
             if size in DEFAULT and minutes:
+                # big_lines: a row from before 0.23.1 has none and counts as 0.
                 out.append({"project": r.get("project"), "size": size, "min": minutes, "kind": kind_of(u),
-                            "items": int(number(u.get("items")) or 0), "est": number(u.get("est"))})
+                            "items": int(number(u.get("items")) or 0), "est": number(u.get("est")),
+                            "big_lines": int(number(u.get("big_lines")) or 0)})
     return out
 
 
@@ -293,6 +298,20 @@ def fit(samples):
     return max(base, 0), rate
 
 
+def big_fit(samples, base, rate):
+    """(minutes per 1000 big-file lines, n) from units with items: the median
+    slope (Theil-Sen) of what their items leave unexplained (minutes less
+    base and rate x items) over pairs of units with different big_lines, at
+    least 0, and n the units with big files. (None, n) under BIG_FIT_MIN, or
+    when no two units differ in big_lines."""
+    big = [s for s in samples if s["big_lines"] > 0]
+    if len(big) < BIG_FIT_MIN:
+        return None, len(big)
+    pts = [(s["big_lines"] / 1000, s["min"] - base - rate[s["kind"]] * s["items"]) for s in samples]
+    slopes = [(b[1] - a[1]) / (b[0] - a[0]) for i, a in enumerate(pts) for b in pts[i + 1:] if b[0] != a[0]]
+    return (max(statistics.median(slopes), 0) if slopes else None), len(big)
+
+
 def pooled(prior, got):
     """A prior moved by similar projects' values: they count as at most
     POOL_WEIGHT units, so they can move it no more than half way."""
@@ -305,7 +324,8 @@ def pooled(prior, got):
 def calibration(project=None, rows=None, fixed=None, stack=None, project_stacks=None):
     """The model of one project's unit minutes: size minutes and minutes per
     item of each kind, the minutes before the first item (the measured fixed
-    cost when there is one, fitted once there are FIT_MIN units), p80/p50,
+    cost when there is one, fitted once there are FIT_MIN units without a big
+    file), minutes per 1000 big-file lines (big_fit), p80/p50,
     the project's confidence state, drift and accuracy gate, and whether its
     estimates may cut a unit. Only this project's own units train it (only
     the latest DRIFT_KEEP while it drifts); other projects whose profile
@@ -321,10 +341,13 @@ def calibration(project=None, rows=None, fixed=None, stack=None, project_stacks=
     base, base_source = (fixed, "measured fixed cost") if fixed else (BASE_ITEMS, "default")
     fitted = {}
     with_items = [s for s in mine if s["items"]][-FIT_WINDOW:]
-    if len(with_items) >= FIT_MIN:
-        fit_base, fitted = fit(with_items)
+    # Base and item rates come from units without a big file: a big file's
+    # minutes belong to the big-file rate, fitted below, not to the items.
+    plain = [s for s in with_items if not s["big_lines"]]
+    if len(plain) >= FIT_MIN:
+        fit_base, fitted = fit(plain)
         if fitted:
-            base, base_source = round(fit_base), f"fitted to {len(with_items)} units of {project}"
+            base, base_source = round(fit_base), f"fitted to {len(plain)} units of {project}"
 
     def source(g, p):
         return ", ".join([f"{len(p)} in {project}"] * bool(p) + [f"{len(g)} similar"] * bool(g)) or "default"
@@ -338,7 +361,8 @@ def calibration(project=None, rows=None, fixed=None, stack=None, project_stacks=
             size_source[kind][name] = source(g, p)
 
     def rates(group, kind):
-        return [(s["min"] - base) / s["items"] for s in group if s["items"] and s["kind"] == kind]
+        return [(s["min"] - base) / s["items"] for s in group
+                if s["items"] and s["kind"] == kind and not s["big_lines"]]
     rate, rate_source = {}, {}
     for kind, prior in KIND_RATE.items():
         if kind in fitted:
@@ -347,9 +371,18 @@ def calibration(project=None, rows=None, fixed=None, stack=None, project_stacks=
         g, p = rates(pool, kind), rates(mine, kind)
         rate[kind] = max(blend(pooled(prior, g), p), RATE_FLOOR)
         rate_source[kind] = source(g, p)
+    # The big-file rate, from the same window of units with items as the fit,
+    # moved off BIG_FILE_MIN as blend() moves a prior: n units against K.
+    slope, n_big = big_fit(with_items, base, rate)
+    where = project or "no project"
+    big_rate, big_source = BIG_FILE_MIN, f"default; {n_big} of {BIG_FIT_MIN} units with big files in {where}"
+    if slope is not None:
+        big_rate = (n_big * slope + K * BIG_FILE_MIN) / (n_big + K)
+        big_source = f"fitted to {n_big} units with big files in {where}"
     state, verdict = confidence(own), gate(own)
     model = {"size": size, "size_source": size_source, "base": base, "base_source": base_source, "rate": rate,
-             "rate_source": rate_source, "state": state, "measured": len(own), "drift": drift, "gate": verdict,
+             "rate_source": rate_source, "big_rate": big_rate, "big_source": big_source, "state": state,
+             "measured": len(own), "drift": drift, "gate": verdict,
              # The estimates may cut a unit only once measured, and never while they lose to the baseline.
              "cut": state != "cold" and verdict != "worse"}
     model["spread"] = COLD_SPREAD
@@ -379,9 +412,10 @@ def file_lines(root, path):
 
 def big_lines(u, root):
     """The lines beyond BIG_FILE summed over the unit's files under root (each
-    file once), or None without a root: unknown, not 0."""
+    file once). Without a root, a recorded unit's own big_lines, else None:
+    unknown, not 0."""
     if not root:
-        return None
+        return u.get("big_lines")
     return sum(max(file_lines(root, f) - BIG_FILE, 0) for f in dict.fromkeys(u.get("files") or []))
 
 
@@ -392,7 +426,7 @@ def unit_minutes(u, model, root=None):
     if items <= 0:
         return model["size"][kind_of(u)][size_key(u)]
     t = model["base"] + model["rate"][kind_of(u)] * items
-    t += BIG_FILE_MIN * (big_lines(u, root) or 0) / 1000
+    t += model.get("big_rate", BIG_FILE_MIN) * (big_lines(u, root) or 0) / 1000
     return max(30, round(t))
 
 
