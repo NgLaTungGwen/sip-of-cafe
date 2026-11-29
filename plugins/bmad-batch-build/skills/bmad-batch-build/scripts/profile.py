@@ -22,6 +22,15 @@ The profile lives at <root>/.claude/bmad-batch-project.json:
      "database": null,
      "notes": "", "confirmed": "2026-10-26", "fingerprint": "..."}
 
+detect also puts the prebuild steps a workspace needs before typecheck or
+tests after the dependency install, and again in "after_merge": the shared
+workspace packages built to a gitignored folder (through turbo, nx, pnpm or
+lerna when the repository uses one, else `tsc -b` for TypeScript project
+references, else one build per package in dependency order), and code
+generation (codegen-like package scripts, prisma, graphql-codegen, buf, go
+generate, a Makefile codegen target). notes says which it used. An entry may
+carry "when_changed": [globs]: the folders the step builds from.
+
 An optional "app" turns on the check in the running app (app-check.sh):
 
     "app": {"dir": ".", "start": "npm run dev -- --port {port}",
@@ -91,6 +100,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -188,8 +198,324 @@ def node_dirs(root):
     return dirs
 
 
+# Folders a workspace package builds into; one that git ignores is output a
+# fresh worktree does not have until the package is built.
+BUILD_OUT = ("dist", "build", "lib", "out")
+# A package script that regenerates code: codegen, generate, gen, or one ending
+# in :codegen, :generate, :gen or :sync. A name starting with db or naming a
+# migration (db:generate writes migration files) and a --watch or --check run
+# are not.
+CODEGEN = re.compile(r"^(codegen|generate|gen|sync)$|[:_-](codegen|generate|gen|sync)$")
+NOT_CODEGEN = re.compile(r"^db\b|^db[:_-]|migrat")
+# The command that runs a package's binary, per package manager.
+EXEC = {"npm": "npx", "pnpm": "pnpm exec", "yarn": "yarn", "bun": "bunx"}
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            v = json.load(fh)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def read_jsonc(path):
+    """A tsconfig-style JSON file: comments and trailing commas allowed."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return {}
+    # Strings first, so a "//" inside one (a URL) is kept; then comments.
+    text = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", text, flags=re.S)
+    text = re.sub(r",(\s*[}\]])", r"\1", text)
+    try:
+        v = json.loads(text)
+        return v if isinstance(v, dict) else {}
+    except ValueError:
+        return {}
+
+
+def rel_of(root, d):
+    r = os.path.relpath(d, root).replace("\\", "/")
+    return "." if r in ("", ".") else r
+
+
+def pnpm_members(d):
+    """Member folders listed in pnpm-workspace.yaml (its packages: list)."""
+    try:
+        with open(os.path.join(d, "pnpm-workspace.yaml"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return []
+    pats, inside = [], False
+    for line in lines:
+        if re.match(r"^packages\s*:", line):
+            inside = True
+            continue
+        if inside:
+            m = re.match(r"^\s+-\s*['\"]?([^'\"#]+?)['\"]?\s*(#.*)?$", line)
+            if m:
+                pats.append(m.group(1).strip())
+            elif line.strip() and not line.startswith((" ", "\t")):
+                break
+    out = []
+    for pattern in pats:
+        if pattern.startswith("!"):
+            continue
+        out += [m for m in sorted(glob.glob(os.path.join(d, pattern))) if os.path.exists(os.path.join(m, "package.json"))]
+    return out
+
+
+def members_of(d):
+    """Workspace member folders of a root: npm, yarn and bun workspaces, else pnpm's."""
+    return workspace_members(d) or pnpm_members(d)
+
+
+def ignored(root, rel):
+    """Whether git ignores <rel> (a folder) in <root>; without git, whether a
+    .gitignore line names its last part."""
+    r = subprocess.run(["git", "-C", root, "check-ignore", "-q", "--no-index", rel + "/x"], capture_output=True)
+    if r.returncode in (0, 1):
+        return r.returncode == 0
+    name = rel.rstrip("/").rsplit("/", 1)[-1]
+    for gi in {os.path.join(root, ".gitignore"), os.path.join(root, os.path.dirname(rel), ".gitignore")}:
+        try:
+            with open(gi, encoding="utf-8") as fh:
+                if any(line.strip().strip("/") in (name, name + "/*", "**/" + name) for line in fh):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def entry_paths(pkg):
+    """The paths a package's main, module, types, typings and exports point at."""
+    out = [pkg.get(k) for k in ("main", "module", "types", "typings")]
+
+    def walk(v):
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(pkg.get("exports"))
+    return [p for p in out if isinstance(p, str)]
+
+
+def shared_packages(root, ws_root):
+    """[(rel folder, package name)] of the workspace members other members
+    depend on, that have a build script and whose entry points sit in a
+    gitignored build folder (dist/, build/, lib/, out/), in build order
+    (a package after the shared packages it depends on)."""
+    members = {}
+    for m in members_of(ws_root):
+        pkg = read_json(os.path.join(m, "package.json"))
+        if pkg.get("name"):
+            members[pkg["name"]] = (rel_of(root, m), pkg)
+    deps_of = {n: {d for k in ("dependencies", "devDependencies", "peerDependencies")
+                   for d in (p.get(k) or {}) if d in members and d != n} for n, (_, p) in members.items()}
+    used = {d for ds in deps_of.values() for d in ds}
+    shared = []
+    for name in sorted(used):
+        rel, pkg = members[name]
+        if not (pkg.get("scripts") or {}).get("build"):
+            continue
+        outs = {p.lstrip("./").split("/", 1)[0] for p in entry_paths(pkg) if "/" in p.lstrip("./")}
+        if any(o in BUILD_OUT and ignored(root, (rel + "/" if rel != "." else "") + o) for o in outs):
+            shared.append(name)
+    ordered, seen = [], set()
+
+    def visit(n, path=()):
+        if n in seen or n in path:
+            return
+        for d in sorted(deps_of[n] & set(shared)):
+            visit(d, path + (n,))
+        seen.add(n)
+        ordered.append(n)
+    for n in shared:
+        visit(n)
+    return [(members[n][0], n) for n in ordered]
+
+
+def ws_build(pm, name):
+    """The command that builds one workspace package from the workspace root."""
+    return {"npm": f"npm --workspace {name} run build", "pnpm": f"pnpm --filter {name} run build",
+            "yarn": f"yarn workspace {name} run build", "bun": f"bun run --filter {name} build"}[pm]
+
+
+def ts_references(root):
+    """(folders the root tsconfig.json references, the ones another referenced
+    project references in turn: the shared ones)."""
+    refs = [r.get("path") for r in read_jsonc(os.path.join(root, "tsconfig.json")).get("references") or []
+            if isinstance(r, dict) and isinstance(r.get("path"), str)]
+    dirs = []
+    for p in refs:
+        d = os.path.normpath(os.path.join(root, p))
+        dirs.append(rel_of(root, os.path.dirname(d) if d.endswith(".json") else d))
+    shared = []
+    for d in dirs:
+        cfg = os.path.join(root, d, "tsconfig.json")
+        for r in read_jsonc(cfg).get("references") or []:
+            if isinstance(r, dict) and isinstance(r.get("path"), str):
+                t = os.path.normpath(os.path.join(root, d, r["path"]))
+                t = rel_of(root, os.path.dirname(t) if t.endswith(".json") else t)
+                if t not in shared:
+                    shared.append(t)
+    return dirs, shared
+
+
+def globs_of(dirs):
+    return [d + "/**" for d in dirs if d != "."] or ["**"]
+
+
+def prebuild(root, dirs):
+    """(steps, codegen steps, shared folders, notes): what a workspace runs after
+    its dependency install and before typecheck or tests. Steps are
+    {"dir", "cmd", "when_changed"}; a codegen step also says "after_merge_only"
+    when its output is committed (a sync script copies sources into the tree).
+
+    Shared workspace packages are built by the first of these that applies:
+    turbo, nx, pnpm or lerna (the tool orders the build), TypeScript project
+    references (tsc -b), else each shared package in dependency order. Code
+    generation is detected besides: codegen-like package scripts, prisma,
+    graphql-codegen, buf, go generate and a Makefile codegen target."""
+    steps, notes, shared_dirs = [], [], []
+    ws_root = os.path.join(root, ".")
+    pm = pm_of(root) or "npm"
+    shared = shared_packages(root, ws_root) if os.path.exists(os.path.join(root, "package.json")) else []
+    names = [n for _, n in shared]
+    shared_dirs = [d for d, _ in shared]
+    x = EXEC.get(pm, "npx")
+    if shared:
+        when = globs_of(shared_dirs)
+        if os.path.exists(os.path.join(root, "turbo.json")):
+            steps.append({"dir": ".", "cmd": f"{x} turbo run build " + " ".join(f"--filter={n}" for n in names),
+                          "when_changed": when})
+            notes.append("turbo")
+        elif os.path.exists(os.path.join(root, "nx.json")):
+            steps.append({"dir": ".", "cmd": f"{x} nx run-many -t build --projects={','.join(names)}", "when_changed": when})
+            notes.append("nx")
+        elif os.path.exists(os.path.join(root, "pnpm-workspace.yaml")):
+            steps.append({"dir": ".", "cmd": "pnpm " + " ".join(f"--filter {n}" for n in names) + " run build",
+                          "when_changed": when})
+            notes.append("pnpm")
+        elif os.path.exists(os.path.join(root, "lerna.json")):
+            steps.append({"dir": ".", "cmd": f"{x} lerna run build " + " ".join(f"--scope {n}" for n in names),
+                          "when_changed": when})
+            notes.append("lerna")
+    refs, ref_shared = ts_references(root)
+    if not steps and refs:
+        steps.append({"dir": ".", "cmd": f"{x} tsc -b", "when_changed": globs_of(refs)})
+        notes.append("TypeScript project references")
+        shared_dirs = shared_dirs or ref_shared
+    elif not steps and shared:
+        steps += [{"dir": ".", "cmd": ws_build(pm, n), "when_changed": globs_of([d])} for d, n in shared]
+        notes.append("workspace packages built to a gitignored folder")
+    if shared:
+        notes[-1] += f" ({', '.join(names)})"
+    codegen = []
+    gen_when = globs_of(shared_dirs) if shared_dirs else None
+    seen = set()
+    for rel in list(dirs) + [rel_of(root, m) for m in members_of(root)]:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        d = os.path.join(root, rel)
+        scripts, deps = scripts_of(d)
+        dpm = pm_of(d) or pm
+        for name, body in scripts.items():
+            if CODEGEN.search(name) and not NOT_CODEGEN.search(name) and not re.search(r"--(watch|check)\b", str(body)):
+                step = {"dir": rel, "cmd": f"{dpm} run {name}"}
+                if gen_when:
+                    step["when_changed"] = gen_when
+                if re.search(r"(^|[:_-])sync$", name):
+                    step["after_merge_only"] = True
+                codegen.append(step)
+        has_prisma = "prisma" in deps or "@prisma/client" in deps
+        if has_prisma and not any("prisma" in str(b) for b in scripts.values()):
+            codegen.append({"dir": rel, "cmd": f"{EXEC.get(dpm, 'npx')} prisma generate",
+                            "when_changed": ["**/*.prisma"]})
+        if "@graphql-codegen/cli" in deps and not any("graphql-codegen" in str(b) for b in scripts.values()):
+            codegen.append({"dir": rel, "cmd": f"{EXEC.get(dpm, 'npx')} graphql-codegen",
+                            "when_changed": ["**/*.graphql", "**/*.gql"]})
+    if os.path.exists(os.path.join(root, "buf.gen.yaml")):
+        codegen.append({"dir": ".", "cmd": "buf generate", "when_changed": ["**/*.proto"]})
+    if os.path.exists(os.path.join(root, "go.mod")) and go_generates(root):
+        codegen.append({"dir": ".", "cmd": "go generate ./...", "after_merge_only": True})
+    target = make_codegen(root)
+    if target:
+        codegen.append({"dir": ".", "cmd": f"make {target}"})
+    if codegen:
+        notes.append("codegen: " + ", ".join(f"{c['dir']}: {c['cmd']}" for c in codegen))
+    return steps, codegen, shared_dirs, notes
+
+
+def go_generates(root, limit=2000):
+    """Whether a Go file has a //go:generate line (looking at <limit> files at most)."""
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP and not d.startswith(".")]
+        for f in filenames:
+            if f.endswith(".go"):
+                n += 1
+                if n > limit:
+                    return False
+                try:
+                    with open(os.path.join(dirpath, f), encoding="utf-8", errors="ignore") as fh:
+                        if any(line.startswith("//go:generate") for line in fh):
+                            return True
+                except OSError:
+                    pass
+    return False
+
+
+def make_codegen(root):
+    """A Makefile target named codegen, generate or gen, or None."""
+    try:
+        with open(os.path.join(root, "Makefile"), encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    for t in ("codegen", "generate", "gen"):
+        if re.search(rf"^{t}\s*:(?!=)", text, flags=re.M):
+            return t
+    return None
+
+
+def prebuild_inputs(root):
+    """What the prebuild detection reads besides lockfiles and scripts: the
+    workspace lists, the members' names, entry points and internal deps, the
+    monorepo tools' config and the tsconfig references. Empty for a repository
+    with none of them, so its fingerprint is what it was before 0.23.0."""
+    parts = []
+    pkg = read_json(os.path.join(root, "package.json"))
+    if pkg.get("workspaces"):
+        parts.append(json.dumps(pkg["workspaces"], sort_keys=True))
+    for m in members_of(root):
+        mp = read_json(os.path.join(m, "package.json"))
+        parts.append(json.dumps([rel_of(root, m), mp.get("name"), entry_paths(mp), mp.get("scripts") or {},
+                                 sorted({**(mp.get("dependencies") or {}), **(mp.get("devDependencies") or {})})],
+                                sort_keys=True))
+    for f in ("turbo.json", "nx.json", "lerna.json", "pnpm-workspace.yaml", "buf.gen.yaml"):
+        try:
+            with open(os.path.join(root, f), "rb") as fh:
+                parts.append(f + hashlib.sha256(fh.read()).hexdigest())
+        except OSError:
+            pass
+    refs = read_jsonc(os.path.join(root, "tsconfig.json")).get("references")
+    if refs:
+        parts.append(json.dumps(refs, sort_keys=True))
+    return parts
+
+
 def fingerprint(root):
-    """Lockfiles and package scripts: when they change, the profile may be stale."""
+    """Lockfiles, package scripts and the prebuild inputs (prebuild_inputs):
+    when they change, the profile may be stale."""
     h = hashlib.sha256()
     for rel in node_dirs(root):
         d = os.path.join(root, rel)
@@ -198,6 +524,8 @@ def fingerprint(root):
     for f in ("pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml"):
         if os.path.exists(os.path.join(root, f)):
             h.update(f.encode())
+    for part in prebuild_inputs(root):
+        h.update(part.encode() + b"\n")
     return h.hexdigest()[:16]
 
 
@@ -261,6 +589,17 @@ def detect(root):
             prof["targeted"] = {"dir": ".", "test": "dotnet test --filter <name>", "typecheck": "dotnet build --no-restore"}
         else:
             prof["notes"] = "No build files recognised: write the install, checks, suite and targeted commands in by hand."
+    # Prebuild steps go after the dependency install, and again after a merge
+    # when what they build changed (when_changed); a sync copies sources into
+    # the tree, so it runs only after a merge, where its result is committed.
+    steps, codegen, _, notes = prebuild(root, dirs)
+    for step in steps + codegen:
+        entry = {k: v for k, v in step.items() if k != "after_merge_only"}
+        if not step.get("after_merge_only"):
+            prof["install"].append(dict(entry))
+        prof["after_merge"].append(entry)
+    if notes:
+        prof["notes"] = "; ".join(filter(None, [prof["notes"], "prebuild: " + "; ".join(notes)]))
     env = os.path.join(root, ".env")
     if os.path.exists(env) and any(line.startswith("DATABASE_URL=") for line in open(env, encoding="utf-8", errors="ignore")):
         # On by default: a shared test database lets parallel suites delete
@@ -280,15 +619,20 @@ def save(root, prof):
     return p
 
 
+def when_text(step):
+    w = step.get("when_changed")
+    return f" (after a merge only when {', '.join(w)} or a lockfile changed)" if w else ""
+
+
 def show(prof):
     out = [f"base: {prof.get('base')}"]
-    out += [f"install: {i['dir']}: {i['cmd']}" for i in prof.get("install") or []] or ["install: none"]
+    out += [f"install: {i['dir']}: {i['cmd']}{when_text(i)}" for i in prof.get("install") or []] or ["install: none"]
     out += [f"check {c['name']}: {c['dir']}: {c['cmd']}" for c in prof.get("checks") or []]
     s = prof.get("suite")
     out.append(f"full suite: {s['dir']}: {s['cmd']}" if s else "full suite: none")
     t = prof.get("targeted") or {}
     out.append(f"targeted: {t.get('dir')}: test `{t.get('test')}`, typecheck `{t.get('typecheck')}`" if t else "targeted: none")
-    out += [f"after merge: {c['dir']}: {c['cmd']}" for c in prof.get("after_merge") or []]
+    out += [f"after merge: {c['dir']}: {c['cmd']}{when_text(c)}" for c in prof.get("after_merge") or []]
     out.append(f"database: {json.dumps(prof.get('database'))}")
     if prof.get("branch_pattern"):
         out.append(f"branches: {prof['branch_pattern']}")
