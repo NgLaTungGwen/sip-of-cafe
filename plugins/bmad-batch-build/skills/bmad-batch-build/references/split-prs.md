@@ -105,8 +105,8 @@ It writes `<runs>/pr-descriptions/pr<id>.md` per unit: the ACs, each marked
 `here` or `part here; rest in U<x>`; the stack and its merge order; the size,
 with the budget note when it is over; and the unit's review score and
 findings. Use these sections exactly as written. Don't write your own
-version: in review-workspace-pr-size, most first-round findings were AC claims,
-stack notes and sizes written by hand. Without an intake, write the ACs from
+version: hand-written AC claims, stack notes and sizes drew most first-round
+review findings. Without an intake, write the ACs from
 the unit's spec.
 
 Open the PRs in stack order with the PR tool, each from its branch into its

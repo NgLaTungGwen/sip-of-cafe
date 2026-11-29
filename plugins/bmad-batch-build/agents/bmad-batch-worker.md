@@ -38,7 +38,7 @@ around it: report it as the blocking condition.
 
 Never end your turn while an agent you launched (the planner, a coder, a reviewer) is
 still running. You are a subagent: ending your turn hands you back to the
-orchestrator half done, and it has to resume you (sonar-zero-5: 14 resumes).
+orchestrator half done, and it has to resume you.
 Claude Code can start an Agent call in the background even when you ask for
 the foreground ("Async agent launched"). Your dispatch prompt says how to
 wait instead: `bg.sh expect` before the call, a last `bg.sh done` step in the

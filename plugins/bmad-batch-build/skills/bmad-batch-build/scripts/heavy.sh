@@ -7,6 +7,7 @@
 #        heavy.sh --status           what runs, what waits, free RAM and pressure
 #        heavy.sh --count            how many commands run now
 #        heavy.sh --explain <cmd>    the kind, weight and memory it would get
+#        heavy.sh --machine          one MACHINE line: what this machine can measure
 #
 # The goal is that every parallel run finishes without crashing, not that the
 # machine stays idle: CPU and RAM may run high. A command starts when, counting
@@ -23,7 +24,12 @@
 #     kind (typecheck and lint 1000, install 1500, test 2500, e2e 3500);
 #   - the machine is not already stalling: /proc/pressure memory and CPU
 #     "some avg10" below BMAD_HEAVY_PSI_MEM (20) and BMAD_HEAVY_PSI_CPU (90),
-#     and swap not above BMAD_HEAVY_SWAP_PCT (60) while RAM is short.
+#     and swap not above BMAD_HEAVY_SWAP_PCT (60) while RAM is short. macOS
+#     has no PSI: there memory is 0, 50 or 100 for the kernel's normal,
+#     warning or critical pressure level, CPU is the 1-minute load beyond
+#     the CPU count as a share of it (100 at twice the CPUs), and swap comes
+#     from vm.swapusage. Elsewhere (Git Bash) stalls are not measured, and
+#     --machine says so.
 # The first command always starts, so nothing waits forever. After
 # BMAD_HEAVY_MAX_WAIT seconds (default 1500) a command starts anyway with a
 # warning, but only if at least BMAD_HEAVY_HARD_MB (default 512) is free; with
@@ -73,6 +79,15 @@ psi_cpu="${BMAD_HEAVY_PSI_CPU:-90}"
 swap_max="${BMAD_HEAVY_SWAP_PCT:-60}"
 limit="${BMAD_HEAVY_TIMEOUT:-2700}"
 aging="${BMAD_HEAVY_AGING:-$((max_wait / 2))}"
+# Where /proc is read; the tests point it at a folder without one.
+procfs="${BMAD_HEAVY_PROC:-/proc}"
+os=$(uname -s 2>/dev/null)
+# The source of the stall and swap figures: Linux PSI, macOS sysctl (an
+# approximation), or none.
+if [ -r "$procfs/pressure/memory" ]; then psrc=psi
+elif [ "$os" = Darwin ] && sysctl -n vm.loadavg >/dev/null 2>&1; then psrc=sysctl
+else psrc=none
+fi
 mkdir -p "$dir"
 entry="$dir/run.$$"
 ticket="" wt_lock="" bg="" pmsg=""
@@ -81,9 +96,9 @@ ticket="" wt_lock="" bg="" pmsg=""
 free_mb() {
   if [ -n "${BMAD_HEAVY_FREE_MB:-}" ]; then
     echo "$BMAD_HEAVY_FREE_MB"
-  elif [ -r /proc/meminfo ]; then
+  elif [ -r "$procfs/meminfo" ]; then
     # Cygwin/MSYS report available physical memory as MemFree.
-    awk '/^MemAvailable:/ {a=$2} /^MemFree:/ {f=$2} END {print int((a ? a : f) / 1024)}' /proc/meminfo
+    awk '/^MemAvailable:/ {a=$2} /^MemFree:/ {f=$2} END {print int((a ? a : f) / 1024)}' "$procfs/meminfo"
   elif command -v vm_stat >/dev/null 2>&1; then
     vm_stat | awk '/page size of/ {ps=$8} /^Pages free/ {f=$3} /^Pages inactive/ {i=$3} /^Pages speculative/ {s=$3} END {print int((f+i+s)*ps/1048576)}'
   else
@@ -92,14 +107,53 @@ free_mb() {
 }
 
 swap_pct() {
-  [ -r /proc/meminfo ] || { echo 0; return; }
-  awk '/^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2} END {print (t > 0 ? int((t - f) * 100 / t) : 0)}' /proc/meminfo
+  if [ -r "$procfs/meminfo" ]; then
+    awk '/^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2} END {print (t > 0 ? int((t - f) * 100 / t) : 0)}' "$procfs/meminfo"
+  elif [ "$psrc" = sysctl ]; then
+    # total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)
+    sysctl -n vm.swapusage 2>/dev/null | awk '{t = $3 + 0; u = $6 + 0; print (t > 0 ? int(u * 100 / t) : 0)}'
+  else
+    echo 0
+  fi
 }
 
-# Share of the last 10 s some task stalled on $1 (memory, cpu); 0 without PSI.
+# How much the machine stalls on $1 (memory, cpu), 0-100: PSI's share of the
+# last 10 s some task stalled, macOS's stand-in (see the header), else 0.
 psi() {
-  [ -r "/proc/pressure/$1" ] || { echo 0; return; }
-  awk '/^some/ {split($2, a, "="); print int(a[2])}' "/proc/pressure/$1" 2>/dev/null
+  case $psrc in
+    psi)
+      [ -r "$procfs/pressure/$1" ] || { echo 0; return; }
+      awk '/^some/ {split($2, a, "="); print int(a[2])}' "$procfs/pressure/$1" 2>/dev/null ;;
+    sysctl)
+      if [ "$1" = memory ]; then
+        case $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) in 4) echo 100 ;; 2) echo 50 ;; *) echo 0 ;; esac
+      else
+        sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' |
+          awk -v n="$ncpu" '{p = int(($1 - n) * 100 / n); print (p < 0 ? 0 : (p > 100 ? 100 : p))}'
+      fi ;;
+    *) echo 0 ;;
+  esac
+}
+
+# True when commands can run in a systemd user scope with a memory cap.
+scopes_work() {
+  [ "${BMAD_HEAVY_CGROUP:-1}" != 0 ] && [ -r "$procfs/meminfo" ] && command -v systemd-run >/dev/null 2>&1 &&
+    timeout 5 systemd-run --user --scope -q --collect true >/dev/null 2>&1
+}
+
+# The MACHINE line setup.sh prints: what heavy.sh can measure and use here.
+machine() {
+  local name p mem=none
+  case $os in Linux) name=linux ;; Darwin) name=macos ;; MINGW*|MSYS*|CYGWIN*) name=windows ;; *) name=${os:-unknown} ;; esac
+  case $psrc in
+    psi) p=psi ;;
+    sysctl) p="sysctl (memory level and load average, approximate)" ;;
+    *) p="none (stalls are not measured: only the CPU slots and free RAM are checked)" ;;
+  esac
+  if [ -r "$procfs/meminfo" ]; then mem=meminfo
+  elif command -v vm_stat >/dev/null 2>&1; then mem=vm_stat
+  fi
+  echo "MACHINE $name: cpus $ncpu, pressure $p, memory $mem, scopes $(scopes_work && echo systemd || echo none), lock $([ "$have_flock" = 1 ] && echo flock || echo mkdir)"
 }
 
 # True (and pmsg says why) when the machine is already stalling.
@@ -295,7 +349,7 @@ status() {
     read -r pid w m start kind _ < "$f" || continue
     echo "  pid $pid  ${kind:-?}  weight $w  reserves $m MB  running $((now - start))s"
   done
-  echo "free RAM $(free_mb) MB (floor $floor), swap $(swap_pct)% used, stalls: memory $(psi memory)%, cpu $(psi cpu)%"
+  echo "free RAM $(free_mb) MB (floor $floor), swap $(swap_pct)% used, stalls ($psrc): memory $(psi memory)%, cpu $(psi cpu)%"
 }
 
 # One test run per worktree at a time. Parallel coders in one worktree share
@@ -358,6 +412,7 @@ trap on_signal TERM INT HUP
 explain=0
 case ${1:-} in
   --status) status; exit 0 ;;
+  --machine) machine; exit 0 ;;
   --count) lock && { read -r _ _ n < <(survey); unlock; echo "${n:-0}"; exit 0; }; echo 0; exit 0 ;;
   --explain) explain=1; shift ;;
 esac
@@ -511,9 +566,8 @@ export VITEST_MIN_FORKS="${VITEST_MIN_FORKS:-1}" VITEST_MIN_THREADS="${VITEST_MI
 
 # In a systemd user scope with a memory cap, when that works here.
 use_cg=0 cap=0
-if [ "${BMAD_HEAVY_CGROUP:-1}" != 0 ] && [ -r /proc/meminfo ] && command -v systemd-run >/dev/null 2>&1 &&
-   timeout 5 systemd-run --user --scope -q --collect true >/dev/null 2>&1; then
-  total=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+if scopes_work; then
+  total=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "$procfs/meminfo")
   cap=$((mem * 4)); [ "$cap" -lt 8192 ] && cap=8192
   [ "$cap" -gt $((total * 9 / 10)) ] && cap=$((total * 9 / 10))
   [ "$cap" -gt 0 ] && use_cg=1

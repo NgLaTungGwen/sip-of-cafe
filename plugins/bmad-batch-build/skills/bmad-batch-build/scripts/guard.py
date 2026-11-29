@@ -29,6 +29,8 @@ Blocked:
   .claude/worktrees/;
 - force pushes, pushes to a protected branch (main, master, develop, trunk,
   release/*, the profile's base), deleting remote branches, --no-verify;
+- touching core.hooksPath or extensions.worktreeConfig, which would turn off
+  the worktree's pre-push hook (push-hook.sh, the layer under this guard);
 - completing or merging a PR (gh pr merge, az repos pr update --status
   completed or --auto-complete, --bypass-policy);
 - starting or approving pipelines and deploys (az pipelines run / release /
@@ -397,6 +399,8 @@ def check_bash(cmd, cwd, root, kind):
     if re.search(r"\bdrop\s+(database|schema)\b(?![^;]*_test\b)", cmd, re.I) or \
             re.search(r"\bdropdb\b(?![^;]*_test\b)", cmd):
         return "dropping a database that is not a test database is not allowed"
+    if re.search(r"\bcore\.hookspath\b|\bextensions\.worktreeconfig\b", cmd, re.I):
+        return "core.hooksPath and extensions.worktreeConfig keep the worktree's push hook on; leave them alone"
     why = check_skill_copy(cmd, kind)
     if why:
         return why
@@ -456,8 +460,9 @@ def check(event):
     tool, inp, cwd = event.get("tool_name"), event.get("tool_input") or {}, event.get("cwd") or os.getcwd()
     root = fallback_root(event) if kind == "fallback" else main_root(cwd)
     if tool in ("Bash", "PowerShell"):
-        # Through PowerShell the agents run bash -c '<command>' (SKILL.md); the
-        # rules read the inner command, and a plain PowerShell line the same way.
+        # Through PowerShell the agents pipe a here-string to ps-bash.sh, whose
+        # lines the rules read as they are (segments splits on newlines), or,
+        # in older prompts, run bash -c '<command>', whose inner command is read.
         cmd = inp.get("command") or ""
         m = re.match(r"^\s*bash(?:\.exe)?\s+-c\s+'(.*)'\s*$", cmd, re.S)
         cmd = m.group(1).replace("''", "'") if m else cmd

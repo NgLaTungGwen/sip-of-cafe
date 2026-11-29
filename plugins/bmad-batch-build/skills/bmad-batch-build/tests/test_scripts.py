@@ -3,6 +3,7 @@
 Each fix to a script should add a case here that fails without the fix.
 """
 import contextlib
+import glob
 import importlib.util
 import io
 import json
@@ -500,6 +501,68 @@ class HeavyShell(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "a b|c|"))
         self.assertEqual(self.run_heavy("echo x | tr x y").stdout, "y\n")
 
+    def stub_machine(self, uname, sysctl=None, vm_stat=None, proc=None):
+        """heavy.sh on another OS: uname, sysctl and vm_stat stubs on PATH, and
+        BMAD_HEAVY_PROC at <proc>, an empty folder (no /proc) by default."""
+        stub = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stub, True)
+        tools = {"uname": f"echo {uname}"}
+        if sysctl is not None:
+            tools["sysctl"] = 'case "$2" in ' + " ".join(f"{k}) echo '{v}' ;;" for k, v in sysctl.items()) + " *) exit 1 ;; esac"
+        if vm_stat is not None:
+            tools["vm_stat"] = f"printf '{vm_stat}'"
+        for name, body in tools.items():
+            with open(os.path.join(stub, name), "w", newline="\n") as fh:
+                fh.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(os.path.join(stub, name), 0o755)
+        env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], BMAD_HEAVY_PROC=proc or tempfile.mkdtemp(),
+                   BMAD_RUNS_DIR=tempfile.mkdtemp(), BMAD_HEAVY_DIR=tempfile.mkdtemp())
+        bash = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+        return lambda *a: subprocess.run([bash, os.path.join(SCRIPTS, "heavy.sh"), *a], capture_output=True,
+                                         text=True, env=env).stdout
+
+    MAC = {"vm.loadavg": "{ 1000.00 1.00 1.00 }", "kern.memorystatus_vm_pressure_level": "4",
+           "vm.swapusage": "total = 2048.00M  used = 1536.00M  free = 512.00M  (encrypted)"}
+    VM_STAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nPages free:  1000.\\n"
+               "Pages active:  9.\\nPages inactive:  500.\\nPages speculative:  100.\\n")
+
+    def test_macos_pressure_comes_from_sysctl(self):
+        # /proc/pressure does not exist on macOS, so every stall read 0 there.
+        heavy = self.stub_machine("Darwin", self.MAC, self.VM_STAT)
+        self.assertIn("free RAM 25 MB (floor 2048), swap 75% used, stalls (sysctl): memory 100%, cpu 100%",
+                      heavy("--status"))
+        self.assertTrue(heavy("--machine").startswith("MACHINE macos: cpus "), heavy("--machine"))
+        self.assertIn(", pressure sysctl (memory level and load average, approximate), memory vm_stat, scopes none,",
+                      heavy("--machine"))
+        calm = dict(self.MAC, **{"vm.loadavg": "{ 0.50 1.00 1.00 }", "kern.memorystatus_vm_pressure_level": "1"})
+        self.assertIn("stalls (sysctl): memory 0%, cpu 0%", self.stub_machine("Darwin", calm, self.VM_STAT)("--status"))
+
+    def test_a_machine_with_no_pressure_source_says_so(self):
+        out = self.stub_machine("MINGW64_NT-10.0-19045")("--machine")
+        self.assertIn("MACHINE windows: cpus ", out)
+        self.assertIn("pressure none (stalls are not measured: only the CPU slots and free RAM are checked), "
+                      "memory none, scopes none", out)
+
+    def test_linux_reads_psi(self):
+        proc = tempfile.mkdtemp()
+        os.makedirs(os.path.join(proc, "pressure"))
+        for res, pct in (("memory", "33.10"), ("cpu", "7.00")):
+            with open(os.path.join(proc, "pressure", res), "w") as fh:
+                fh.write(f"some avg10={pct} avg60=0.00 avg300=0.00 total=1\n")
+        heavy = self.stub_machine("Linux", proc=proc)
+        self.assertIn("stalls (psi): memory 33%, cpu 7%", heavy("--status"))
+        self.assertIn("pressure psi, memory none", heavy("--machine"))
+
+    def test_ps_bash_runs_stdin_as_powershell_sends_it(self):
+        # A here-string from PowerShell can arrive with a byte order mark and
+        # \r\n line ends; quotes and $(...) reach bash unchanged.
+        bash = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+        cmd = "\ufeffecho \"it's $((1+2))\" | tr 3 4\r\nexit 5\r\n"
+        r = subprocess.run([bash, os.path.join(SCRIPTS, "ps-bash.sh")], input=cmd.encode("utf-8"), capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (5, b"it's 4\n"), r.stderr)
+        r = subprocess.run([bash, os.path.join(SCRIPTS, "ps-bash.sh")], input=b" \r\n", capture_output=True)
+        self.assertEqual((r.returncode, r.stderr), (2, b"ps-bash.sh: no command on stdin\n"))
+
     def test_vitest_minimum_not_above_maximum(self):
         out = self.run_heavy("echo $VITEST_MIN_THREADS $VITEST_MAX_THREADS $VITEST_MIN_FORKS $VITEST_MAX_FORKS").stdout
         lo_t, hi_t, lo_f, hi_f = map(int, out.split())
@@ -794,8 +857,8 @@ class PrepareWorktree(unittest.TestCase):
         wt, toml = self.pinned(with_api=False)
         self.assertIn("subagent_type: haiku-implementer`)", toml)  # unchanged without fallback
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(wt), ".bmad-fallback")))
-        # A Windows session with only PowerShell runs the bash commands through bash -c.
-        self.assertIn("run each one as bash -c '<command>' through PowerShell", toml)
+        # A Windows session with only PowerShell pipes the bash commands to ps-bash.sh.
+        self.assertIn("as a PowerShell verbatim here-string: a line @', the command, a line '@ | bash ", toml)
         self.tomllib_ok(toml)
 
     def tomllib_ok(self, toml):
@@ -919,6 +982,120 @@ class PrepareWorktree(unittest.TestCase):
         wt, toml = self.pinned(with_api=False)
         self.assertNotIn("Never run", toml)
         self.assertIn("unless the intent, the spec's Verification or AGENTS.md requires one", toml)
+
+
+class PushHook(unittest.TestCase):
+    """guard.py is a regex denylist on the commands an agent types. Every
+    prepared worktree also gets a git pre-push hook, in that worktree alone,
+    that refuses force pushes, remote deletions and pushes to a protected
+    branch whatever runs the push, and still runs the project's hooks."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp().replace("\\", "/")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.remote = self.tmp + "/remote.git"
+        self.root = self.tmp + "/repo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.remote], check=True)
+        subprocess.run(["git", "clone", "-q", self.remote, self.root], check=True, capture_output=True)
+        os.makedirs(os.path.join(self.root, "_bmad", "custom"))
+        self.write(self.root + "/.gitignore", "_bmad/\n.claude/\n")
+        self.git(self.root, "add", ".gitignore")
+        self.git(self.root, "commit", "-qm", "init")
+        self.git(self.root, "push", "-q", "origin", "HEAD:main")
+        self.git(self.root, "push", "-q", "origin", "HEAD:release/1")
+
+    def write(self, path, text, mode=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", newline="\n") as fh:
+            fh.write(text)
+        if mode:
+            os.chmod(path, mode)
+
+    def git(self, where, *args, check=True):
+        return subprocess.run(["git", "-C", where, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=check)
+
+    def prepare(self, name="u1"):
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "prepare-worktree.sh"), self.root, name, "feat/" + name,
+                            "--no-install", "--base", "origin/main"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wt = r.stdout.strip().splitlines()[-1]
+        self.git(wt, "commit", "-q", "--allow-empty", "-m", "work")
+        return wt, r.stderr
+
+    def push(self, wt, *args):
+        return self.git(wt, "push", "-q", "origin", *args, check=False)
+
+    def test_the_run_branch_pushes_and_protected_or_forced_pushes_are_refused(self):
+        wt, err = self.prepare()
+        self.assertIn("push hook: ", err)
+        self.assertEqual(self.push(wt, "HEAD").returncode, 0)
+        for args, why in ((["HEAD:main"], "pushing to the protected branch main"),
+                          (["HEAD:release/1"], "pushing to the protected branch release/1"),
+                          (["--delete", "feat/u1"], "deleting refs/heads/feat/u1")):
+            r = self.push(wt, *args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("push hook: refused: " + why, r.stderr)
+        self.git(wt, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+        r = self.push(wt, "--force", "HEAD")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not a fast-forward of the remote (a force push)", r.stderr)
+
+    def test_the_profile_base_is_protected(self):
+        self.write(self.root + "/.claude/bmad-batch-project.json", json.dumps({"base": "contoso-stable"}))
+        wt, _ = self.prepare()
+        r = self.push(wt, "HEAD:contoso-stable")
+        self.assertIn("refused: pushing to the protected branch contoso-stable", r.stderr)
+
+    def test_only_the_worktree_is_hooked_and_the_projects_hooks_still_run(self):
+        log = self.tmp + "/hooks.log"
+        for name in ("pre-push", "commit-msg"):
+            self.write(self.root + "/.git/hooks/" + name, f'#!/bin/sh\necho "{name} $(cat | wc -l)" >> "{log}"\n', 0o755)
+        wt, _ = self.prepare()
+        self.git(wt, "commit", "-q", "--allow-empty", "-m", "second")
+        self.assertEqual(self.push(wt, "HEAD").returncode, 0)
+        with open(log) as fh:
+            lines = fh.read().split()
+        self.assertIn("commit-msg", lines)
+        self.assertEqual(lines[lines.index("pre-push") + 1], "1")  # the pushed ref, passed on
+        # The main checkout keeps its own hooks folder and may push main.
+        self.assertEqual(self.git(self.root, "config", "--worktree", "core.hooksPath", check=False).stdout, "")
+        self.git(self.root, "commit", "-q", "--allow-empty", "-m", "on main")
+        self.assertEqual(self.push(self.root, "HEAD:main").returncode, 0)
+
+    def test_push_hook_false_in_the_profile_installs_no_hook_and_leaves_worktree_config_off(self):
+        self.write(self.root + "/.claude/bmad-batch-project.json", json.dumps({"base": "main", "push_hook": False}))
+        wt, err = self.prepare()
+        self.assertIn("push hook: off (push_hook: false in the profile)", err)
+        self.assertEqual(self.git(self.root, "config", "extensions.worktreeConfig", check=False).stdout, "")
+        self.assertEqual(self.git(wt, "config", "core.hooksPath", check=False).stdout, "")
+        self.assertFalse(os.path.exists(self.git(wt, "rev-parse", "--absolute-git-dir").stdout.strip() + "/bmad/hooks"))
+        self.assertEqual(self.push(wt, "HEAD:main").returncode, 0)  # nothing local refuses it now
+
+    def test_push_hook_true_in_the_profile_keeps_the_hook(self):
+        self.write(self.root + "/.claude/bmad-batch-project.json", json.dumps({"base": "main", "push_hook": True}))
+        wt, err = self.prepare()
+        self.assertNotIn("push hook: off", err)
+        self.assertEqual(self.git(self.root, "config", "--bool", "extensions.worktreeConfig").stdout.strip(), "true")
+        self.assertIn("refused: pushing to the protected branch main", self.push(wt, "HEAD:main").stderr)
+
+    def test_a_hooks_path_pointing_back_at_the_worktree_hooks_does_not_loop(self):
+        wt, _ = self.prepare()
+        own = self.git(wt, "config", "--worktree", "core.hooksPath").stdout.strip()
+        self.git(self.root, "config", "core.hooksPath", own)
+        r = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "HEAD"], capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_hooks_path_set_after_the_install_is_followed(self):
+        # husky sets core.hooksPath (relative) when npm ci runs, after the worktree exists.
+        wt, _ = self.prepare()
+        log = self.tmp + "/husky.log"
+        self.write(wt + "/.husky/_/pre-push", f'#!/bin/sh\necho ran >> "{log}"\nexit 1\n', 0o755)
+        self.git(wt, "config", "core.hooksPath", ".husky/_")
+        r = self.push(wt, "HEAD")
+        self.assertNotEqual(r.returncode, 0)  # the project's hook refused it
+        self.assertTrue(os.path.exists(log))
 
 
 class Metrics(unittest.TestCase):
@@ -1182,6 +1359,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(os.path.exists(os.path.join(root, ".claude", "agents", "bmad-batch-worker.md")), not plugin)
         self.assertIn("GUARD ok" if plugin else "GUARD off", out)
         self.assertIn("IGNORE added", out)
+        self.assertRegex(out, r"(?m)^MACHINE \S+: cpus \d+, pressure \S+")
         self.assertIn("BASE trunk", out)
         self.assertIn("REMOTE github", out)
         self.assertIn("TICKETS off (GitHub remote, but the gh CLI is missing or not signed in", out)
@@ -2313,6 +2491,9 @@ class Guard(unittest.TestCase):
             f"cd {self.wt} && git push origin +feat/run-1",
             f"cd {self.wt} && git push origin :feat/old",
             f"cd {self.wt} && git commit --no-verify -m x",
+            f"git -C {self.wt} -c core.hooksPath=/dev/null push origin HEAD",
+            f"cd {self.wt} && git config --worktree --unset core.hooksPath",
+            "git config extensions.worktreeConfig false",
             "gh pr merge 12 --squash",
             "az repos pr update --id 5 --status completed",
             "az repos pr update --id 5 --auto-complete true",
@@ -2481,6 +2662,16 @@ class Guard(unittest.TestCase):
         cmd = "bash -c 'cd " + self.wt + " && git push --force origin HEAD'"
         self.assertIsNotNone(self.hook("PowerShell", {"command": cmd}))
         self.assertIsNone(self.hook("PowerShell", {"command": "bash -c 'cd " + self.wt + " && git status'"}))
+
+    def test_a_here_string_for_ps_bash_is_read_line_by_line(self):
+        # SKILL.md's PowerShell form pipes the command to ps-bash.sh; the
+        # wrapper must not hide it from the guard.
+        def here(body):
+            return "@'\r\n" + body + "\r\n'@ | bash \"C:/skill dir/scripts/ps-bash.sh\""
+        for body in ("cd " + self.wt + " && git push --force origin HEAD", "gh pr merge 12 --squash",
+                     "cd " + self.wt + "\r\ngit push origin HEAD:main"):
+            self.assertIsNotNone(self.hook("PowerShell", {"command": here(body)}), body)
+        self.assertIsNone(self.hook("PowerShell", {"command": here("cd " + self.wt + " && echo \"it's\" && git status")}))
 
     def test_the_planner_is_guarded_like_a_worker(self):
         planner = "bmad-batch-build:bmad-batch-planner"
@@ -4495,6 +4686,21 @@ class Preflight(unittest.TestCase):
         rc, out = self.run_it("DATABASE_URL=postgres:///app\n", self.PROFILE)
         self.assertIn("postgres skip (DATABASE_URL names no host", out[1])
 
+    def test_the_profile_host_and_port_win_over_the_url(self):
+        port, down = self.listening(), self.free_port()
+        url = f"DATABASE_URL=postgres://u@127.0.0.1:{down}/app\n"
+        prof = dict(self.PROFILE, database={"per_worktree": True, "host": "127.0.0.1", "port": port})
+        self.assertEqual(self.run_it(url, prof)[1][1], f"postgres ok 127.0.0.1:{port}")
+        # A port alone keeps the URL's host.
+        prof = dict(self.PROFILE, database={"per_worktree": True, "port": port})
+        self.assertEqual(self.run_it(url, prof)[1][1], f"postgres ok 127.0.0.1:{port}")
+
+    def test_a_host_that_cannot_go_into_a_url_is_broken(self):
+        prof = dict(self.PROFILE, database={"per_worktree": True, "host": "db#x"})
+        rc, out = self.run_it("DATABASE_URL=postgres://u@127.0.0.1:1/app\n", prof)
+        self.assertEqual(out[1], 'postgres BROKEN (database.host "db#x" is not a host name or address (IPv6 without brackets))')
+        self.assertEqual(rc, 1)
+
     def test_hive_checks_its_fixed_port(self):
         # No profile and a postgres DATABASE_URL: hive-factory's container port.
         rc, out = self.run_it("DATABASE_URL=postgres://u@db.example:5432/app\n")
@@ -4516,6 +4722,77 @@ class Preflight(unittest.TestCase):
         skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
         self.assertIn('bash "<skill>/scripts/preflight.sh" "<root>"', skill)
         self.assertNotIn("require('net').connect(55432", skill)
+
+
+class ProjectValues(unittest.TestCase):
+    """One project's values (its port, database names, container, roles and
+    branch prefix) were written into SKILL.md, the references and five
+    scripts. They are now profile keys whose defaults live in lib-db.sh."""
+
+    VALUES = re.compile(r"55432|hive_pb|hive-postgres|hive_owner|hive_app")
+
+    def test_the_defaults_live_only_in_lib_db_and_the_profile_docs(self):
+        plugin = os.path.dirname(os.path.dirname(SKILL_DIR))
+        hits = []
+        for dirpath, dirnames, files in os.walk(plugin):
+            dirnames[:] = [d for d in dirnames if d not in ("tests", "__pycache__")]
+            for f in files:
+                path = os.path.join(dirpath, f)
+                if f in ("lib-db.sh", "profile.py"):
+                    continue
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    hits += [f"{os.path.relpath(path, plugin)}:{i}" for i, line in enumerate(fh, 1)
+                             if self.VALUES.search(line)]
+        self.assertEqual(hits, [])
+
+    def branch(self, profile, *args):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        if profile is not None:
+            os.makedirs(os.path.join(root, ".claude"))
+            with open(os.path.join(root, ".claude", "bmad-batch-project.json"), "w") as fh:
+                json.dump(profile, fh)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "profile.py"), "branch", root, *args],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout.strip()
+
+    def test_branch_fills_the_pattern(self):
+        self.assertEqual(self.branch({"base": "main", "branch_pattern": "contoso/{type}-{slug}"}, "feat", "my-run"),
+                         (0, "contoso/feat-my-run"))
+
+    def test_no_pattern_or_no_profile_leaves_it_to_the_repository(self):
+        self.assertEqual(self.branch({"base": "main"}, "feat", "my-run"), (1, ""))
+        self.assertEqual(self.branch(None, "feat", "my-run"), (1, ""))
+
+    def test_an_unusable_pattern_or_slug_is_refused(self):
+        for prof, slug in (({"branch_pattern": "contoso/{type}"}, "x"), ({"branch_pattern": "{type}/{slug}"}, "a b"),
+                           ({"branch_pattern": "a..{slug}"}, "x"), ({"branch_pattern": "{type}/{slug}"}, "")):
+            rc, out = self.branch(dict(prof, base="main"), "feat", slug)
+            self.assertEqual(rc, 2, (prof, slug))
+            self.assertTrue(out.startswith("BRANCH invalid: "), out)
+
+
+class NoIncidentsInPrompts(unittest.TestCase):
+    """Dated incidents and run names in the prompts cost tokens on every run
+    and read as rules; they live in RATIONALE.md, the prompts keep the rule."""
+
+    STORY = re.compile(r"sonar-zero|review-workspace-pr-size|fix-flaky-login-token|ti-port|\b20\d\d-\d\d-\d\d\b")
+
+    def test_prompts_carry_rules_not_incident_history(self):
+        plugin = os.path.dirname(os.path.dirname(SKILL_DIR))
+        prompts = glob.glob(os.path.join(plugin, "skills", "*", "SKILL.md")) + \
+            glob.glob(os.path.join(SKILL_DIR, "references", "*.md")) + \
+            glob.glob(os.path.join(plugin, "agents", "*.md")) + glob.glob(os.path.join(SKILL_DIR, "agents", "*.md"))
+        with open(os.path.join(SCRIPTS, "prepare-worktree.sh"), encoding="utf-8") as fh:
+            facts = fh.read().split('_bmad/custom/bmad-build-auto.toml" <<EOF', 1)[1].split("\nEOF\n", 1)[0]
+        hits = []
+        for path in prompts:
+            with open(path, encoding="utf-8") as fh:
+                hits += [f"{os.path.relpath(path, plugin)}:{i}" for i, line in enumerate(fh, 1) if self.STORY.search(line)]
+        hits += [f"prepare-worktree.sh facts: {m.group(0)}" for m in self.STORY.finditer(facts)]
+        self.assertEqual(hits, [])
+        with open(os.path.join(SKILL_DIR, "RATIONALE.md"), encoding="utf-8") as fh:
+            self.assertIn("sonar-zero-5", fh.read())
 
 
 class AfterTheRun(unittest.TestCase):

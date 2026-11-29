@@ -609,6 +609,29 @@ class WorktreeDatabase(unittest.TestCase):
         self.assertIn("shares the database in .env", r.stderr)
         self.assertIn("localhost:55432/hive_factory\n", env)
 
+    def test_a_profile_names_its_own_server_container_prefix_and_grants(self):
+        # The defaults above belong to a project with no profile; a profiled
+        # one sets every value they hard-wired.
+        self.profiled()
+        py = ["python", os.path.join(SCRIPTS, "profile.py"), "set", self.repo]
+        for key, value in (("database.container", '"contoso-pg"'), ("database.test_prefix", '"contoso_t"'),
+                           ("database.test_suffix", '"_x"'), ("database.host", '"db.contoso.test"'),
+                           ("database.port", "6543"), ("database.template_sql", '"GRANT A"'),
+                           ("database.clone_sql", '"GRANT B ON {db}"')):
+            subprocess.run(py + [key, value], check=True, capture_output=True)
+        write(os.path.join(self.bin, "docker"), f'#!/usr/bin/env bash\necho "$2|${{@: -1}}" >> "{self.docker}"\n')
+        r = self.run_it("db-template.sh", self.repo, "Run-1")
+        self.assertEqual(r.stdout.strip(), "DB-TEMPLATE contoso_t_run_1_template", r.stderr)
+        self.assertEqual(self.calls()[-3:], ["contoso-pg|CREATE DATABASE contoso_t_run_1_template",
+                                             "contoso-pg|GRANT B ON contoso_t_run_1_template", "contoso-pg|GRANT A"])
+        self.assertIn("hive_app:a@db.contoso.test:6543/contoso_t_run_1_template |", self.calls(self.npm)[0])
+        r, env = self.prepare("--db-template", "contoso_t_run_1_template")
+        self.assertIn("contoso-pg|CREATE DATABASE contoso_t_u_1_x TEMPLATE contoso_t_run_1_template", self.calls())
+        self.assertIn("DATABASE_URL=postgres://hive_app:a@db.contoso.test:6543/contoso_t_u_1\n", env)
+        self.assertIn("MIGRATION_DATABASE_URL=postgres://hive_owner:o@db.contoso.test:6543/contoso_t_u_1\n", env)
+        r = self.run_it("remove-worktree.sh", self.repo, "u-1", "feat/u-1")
+        self.assertIn("contoso-pg|DROP DATABASE IF EXISTS contoso_t_u_1_x WITH (FORCE)", self.calls()[-1], r.stderr)
+
     def test_remove_worktree_drops_the_worktree_database(self):
         self.prepare("--db-template", "tpl")
         r = self.run_it("remove-worktree.sh", self.repo, "u-1", "feat/u-1")

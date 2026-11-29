@@ -120,6 +120,17 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.1:** portable by default. The Postgres server, container, database
+  prefix and suffix, grants and branch naming are profile keys
+  (`database.*`, `branch_pattern`, `profile.py branch`); projects without a
+  profile keep the old defaults. Every batch worktree gets its own pre-push
+  hook that refuses force pushes, remote deletions and pushes to protected
+  branches, then runs the project's own hooks (`"push_hook": false` turns it
+  off); the README describes the server-side protection and token scopes
+  that hold beyond both layers. heavy.sh measures memory and CPU stalls on
+  macOS, and setup.sh prints a MACHINE line. A PowerShell-only session pipes
+  commands to `ps-bash.sh` instead of hand-quoting `bash -c`. Incident
+  history moved out of the prompts into RATIONALE.md.
 - **0.22.0:** ships can be undone, and failures leave a trail.
   `ship-enhancement.sh --rollback [<version>]` brings an earlier release
   back as a new version, through the same self-test, push and install, and
@@ -449,6 +460,39 @@ from running the code, not on an agent saying it is done:
 
   The agent reports the denial instead of working around it. Your own
   sessions aren't affected.
+- **A pre-push hook backs the guard up.** The guard reads only the commands
+  an agent types. Every batch worktree also gets a git `pre-push` hook
+  (`scripts/push-hook.sh`, set through that worktree's own `core.hooksPath`,
+  so the main checkout is untouched) that refuses force pushes, remote
+  branch deletions and pushes to `main`, `master`, `develop`, `trunk`,
+  `release/*` and the profile's base, whatever started the push. It then runs
+  the project's own hook, and every other hook still runs as before. The
+  first worktree turns on `extensions.worktreeConfig` in the repository
+  (needs Git 2.26 or later). `"push_hook": false` in the project profile
+  turns the hook off: no worktree gets it and `extensions.worktreeConfig` is
+  left alone, so only the guard and the server below remain.
+
+#### Recommended server-side protection
+
+Both layers run on your machine and an agent can, in principle, get around
+them. The server is the layer that holds. Set it up once per repository:
+
+- **GitHub** (Settings, Rules, Rulesets, or Branches): a ruleset on the
+  default branch and `release/*` with "Restrict deletions", "Block force
+  pushes", "Require a pull request before merging" (at least 1 approval,
+  dismiss stale approvals), "Require status checks to pass", and no bypass
+  for the account the runs use.
+- **Azure DevOps** (Repos, Branches, the branch's Branch policies): "Require
+  a minimum number of reviewers" (1 or more, "Allow requestors to approve
+  their own changes" off), "Build validation", and, under Security, deny
+  "Force push (rewrite history, delete branches and tags)" and "Bypass
+  policies when completing pull requests" for the runs' identity.
+- **The token the runs use:** a GitHub fine-grained token for only the
+  repositories involved, with Contents, Pull requests and Issues read and
+  write, and no Actions, Administration, Workflows or Environments write.
+  An Azure DevOps PAT with Code (Read & write), Work Items (Read & write) and
+  nothing for Build (execute), Release or Environments. With branch policies
+  in place, such a token can open a PR but never merge or deploy it.
 
 Formerly `bmad-parallel-build` (renamed in 0.6.0). If you still have the old
 plugin, uninstall `bmad-parallel-build@sip-of-cafe` and install
@@ -666,7 +710,10 @@ Without a profile file, the scripts fall back to their original behaviour,
 which was built for a Node monorepo:
 - a root `npm ci`;
 - `packages/contracts`, and `apps/` with bun;
-- a per-worktree Postgres test database on `127.0.0.1:55432`.
+- a per-worktree Postgres test database at `127.0.0.1:55432`, in the
+  `hive-postgres` container. A profile's `database` sets its own `host`,
+  `port`, `container`, `test_prefix`, `test_suffix` and grants SQL, and
+  `branch_pattern` names the run's branches (see `scripts/profile.py`).
 
 A repository with no lockfile at its root still installs and runs checks per
 package folder.
@@ -851,6 +898,12 @@ Any other command goes through your normal permission rules.
 
 - Git, bash (Git Bash on Windows), Python 3 and `uv`. The guard hook runs
   through bash and uses `python3`, `python` or `py`, whichever works.
+- Linux, macOS or Windows. `setup.sh` prints a `MACHINE` line with what the
+  machine-wide queue can measure: memory and CPU stalls from
+  `/proc/pressure` on Linux, from `sysctl` (an approximation) on macOS, and
+  not at all on Windows, where only CPU slots and free RAM are checked. A
+  session with only PowerShell pipes each command to `scripts/ps-bash.sh` as
+  a here-string, so no command needs re-quoting.
 - BMAD: the first run installs `bmad-method` 6.12.0 into the project if it
   isn't there. An existing install is left alone. Set `BMAD_VERSION` to pin
   another release.

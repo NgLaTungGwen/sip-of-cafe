@@ -24,6 +24,8 @@
 #                             Azure DevOps tickets with an ADO remote and az;
 #                             GitHub issues with a GitHub remote and gh
 #   PR az|gh|none (<why>)     the CLI synthesis opens the PR with
+#   MACHINE <os>: ...         what heavy.sh can measure here (heavy.sh --machine);
+#                             "pressure none" means stalls are not checked
 #   FORK off|on (<fix>)       Claude Code's fork mode (CLAUDE_CODE_FORK_SUBAGENT,
 #                             on unless it is 0) starts subagents in the
 #                             background, so workers and synthesis must wait
@@ -192,6 +194,8 @@ else
     echo "PR none (push the branch and open the PR in the browser)"
   fi
 fi
+
+bash "$skill/scripts/heavy.sh" --machine
 
 # Fork mode is on by default and starts every subagent in the background, so
 # an agent that ends its turn to wait is handed back half done. Not

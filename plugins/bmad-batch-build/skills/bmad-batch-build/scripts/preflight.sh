@@ -6,12 +6,14 @@
 #   docker ok|DOWN|skip                Docker, when the worktrees' test
 #                                      databases are made in a container
 #   postgres ok|DOWN|skip <host:port>  the test database's server; skip says why
+#                                      (BROKEN: the profile's host or port is not valid, and why)
 #   vitest ok|BROKEN|none ...          check-test-env.sh
 #
 # Docker and Postgres are checked only when the project gets per-worktree test
 # databases (lib-db.sh db_mode: hive, or a profile with database.per_worktree
-# on). hive's Postgres is at 127.0.0.1:55432; a profiled project's comes from
-# its DATABASE_URL in .env. A run that started with Docker down once stalled
+# on), at the server lib-db.sh db_server names: the profile's database.host
+# and database.port, else the default for a project with no profile, else the
+# DATABASE_URL in .env. A run that started with Docker down once stalled
 # for nearly five hours.
 #
 # Exits 1 when a line says DOWN or BROKEN, else 0.
@@ -33,23 +35,9 @@ if [ "$mode" = none ]; then
   fi
 else
   if docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then echo "docker ok"; else echo "docker DOWN"; fail=1; fi
-  if [ "$mode" = hive ]; then
-    host=127.0.0.1 port=55432
-  else
-    # DATABASE_URL=postgres://<user>@<host>:<port>/<db>?<query>: drop the
-    # query (it may hold an @), then the user part ends at the last @ (a
-    # password may hold a /), and the host and port at the next /.
-    url=$(grep -m1 -E '^DATABASE_URL=postgres(ql)?://' "$root/.env" | tr -d '\r')
-    url=${url#*://}; url=${url%%[?#]*}
-    hp=${url##*@}; hp=${hp%%/*}
-    case $hp in
-      \[*\]:*) host=${hp%%]*}; host=${host#[}; port=${hp##*]:} ;;   # [::1]:5432
-      \[*\]) host=${hp#[}; host=${host%]}; port=5432 ;;
-      *:*) host=${hp%%:*} port=${hp##*:} ;;
-      *) host=$hp port=5432 ;;
-    esac
-  fi
-  if [ -z "$host" ]; then
+  if ! hp=$(db_server "$root" "$mode" 2>/dev/null); then
+    echo "postgres BROKEN ($(db_server "$root" "$mode" 2>&1 >/dev/null))"; fail=1
+  elif host=${hp%|*} port=${hp#*|}; [ -z "$host" ]; then
     echo "postgres skip (DATABASE_URL names no host: a local socket, not checked)"
   elif [ -n "$PROFILE_PY" ] && "$PROFILE_PY" -c "import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3).close()" "$host" "$port" 2>/dev/null; then
     echo "postgres ok $host:$port"

@@ -85,12 +85,10 @@ straight to that step ("After the summary", section 9).
 
 **The commands in this skill are bash.** Run them with the Bash tool. When
 this session has no Bash tool, only PowerShell (Claude Code on Windows can be
-set up that way), run each one as `bash -c '<command>'` through PowerShell:
-inside PowerShell's single quotes `$(...)`, `&&`, pipes and double quotes
-reach bash unchanged; write a single quote inside the command as `''`. Never
-translate a command into PowerShell. Tell every worker and synthesis the
-same in its prompt: `No Bash tool: run every shell command as bash -c '<command>'
-through PowerShell.`
+set up that way), pipe each one unchanged, with no re-quoting, as a
+PowerShell here-string: a line `@'`, the command, a line `'@ | bash
+"<skill>/scripts/ps-bash.sh"`. Never translate a command into PowerShell, and
+tell every worker and synthesis the same in its prompt.
 
 Run `bash "<skill>/scripts/setup.sh" "<root>"` before anything else, as one
 Bash call with a 10-minute timeout. It resolves what the run needs and fixes
@@ -112,6 +110,8 @@ can go. Keep its lines:
   and was kept; pass that line on to the user.
 - `GUARD off (...)`: a copied install has no safety guard; put the line in
   the approval message as one line.
+- `MACHINE ...`: with `pressure none`, say in one line of the approval
+  message that heavy commands are admitted on CPU and free RAM only.
 - `FORK on (...)`: Claude Code's fork mode starts every subagent in the
   background. The run still works (workers and synthesis wait on `bg.sh`
   instead of ending their turn), but put the line's fix in the approval
@@ -149,10 +149,10 @@ Every agent name below is written with this prefix: `<agents>bmad-batch-worker`,
 `<agents>bmad-batch-planner` (launched by each worker), `<agents>bmad-batch-synthesis`,
 `<agents>haiku-implementer` and `<agents>bmad-batch-enhancer`; in fallback mode each is launched as above.
 
-**Branch names follow the repository.** `<run branch>` is the name for a
-branch of type `<type>` (feat, fix, ...) about `<slug>`, in the convention the
-repository's AGENTS.md or CLAUDE.md states (in hive-factory,
-`jayson/<type>-<slug>`). Without a stated convention it is `<type>/<slug>`.
+**Branch names follow the repository.** `<run branch>` (type `<type>`, about
+`<slug>`) is what `python "<skill>/scripts/profile.py" branch "<root>" <type> <slug>`
+prints; with no `branch_pattern` (exit 1) it follows AGENTS.md or CLAUDE.md,
+else `<type>/<slug>`. On `BRANCH invalid`, fix the pattern with `profile.py set`.
 
 **Adapt to the project.** The scripts install, build and test with the
 commands in the project profile, `<root>/.claude/bmad-batch-project.json`
@@ -175,7 +175,8 @@ commands in the project profile, `<root>/.claude/bmad-batch-project.json`
   without prompting; `targeted.test` keeps the `<files>` placeholder. For a project
   with a database, keep `database.per_worktree` on and set `database.migrate`
   (`{"dir", "cmd"}`, the command that migrates the database DATABASE_URL names)
-  and `database.test_suffix` when the suite appends one to that name; every
+  and `database.test_suffix` when the suite appends one to that name (the
+  server, container, name prefix and grants are keys too); every
   worktree then gets a private test database cloned from a migrated template
   (see `profile.py`). Without `migrate` the worktrees share the database. When the project is a web app or an API
   that a script can drive, and the docs say how to start it, set `app`
@@ -390,8 +391,7 @@ For every unit, write:
   items, acceptance criteria), and `touches`: the source files they are in.
   **Keep a unit to at most 50 items, and give a file of more than 2500 lines
   its own unit** when it carries real work. One worker's coder cannot hold
-  more: in sonar-zero-5 a 64-finding unit with a 6500-line route file took
-  315 min and about 12 coder rounds, and held its whole wave.
+  more, and a larger unit holds up its whole wave.
 - its ACs: the ids of the acceptance criteria it delivers. Every AC should be
   delivered by some unit.
 - `depends on`: the units whose code it needs to build or test, each with the
@@ -419,10 +419,10 @@ order. CPU and RAM may still run high, and that is expected. The limits follow
 the machine: one slot per CPU (a test suite takes as many slots as its Vitest
 workers, a quarter of the CPUs, 3 on 12 CPUs), a free-RAM check against an
 estimate learned from earlier runs of the same kind of command, and a pause
-while the machine is already stalling on memory or CPU (`/proc/pressure`) or
-swapping. A command that waits past `BMAD_HEAVY_MAX_WAIT` starts anyway only
-if 512 MB is free; otherwise `heavy.sh` exits 75, "overloaded, try again", and
-you retry later. Each command runs in its own session, so a killed `heavy.sh`
+while the machine is already stalling on memory or CPU (`/proc/pressure`, or
+macOS's `sysctl` figures) or swapping. A command that waits past
+`BMAD_HEAVY_MAX_WAIT` starts anyway only if 512 MB is free; otherwise
+`heavy.sh` exits 75, "overloaded, try again", and you retry later. Each command runs in its own session, so a killed `heavy.sh`
 leaves no orphan: the next call ends it. `heavy.sh --status` shows what runs
 and waits.
 
@@ -532,20 +532,18 @@ the machine and 2 when more are, and fewer when the free RAM can't hold that
 many units; a larger group of independent units becomes several waves in a
 row. A worker and its up to four reviewers hold 5 of Claude Code's subagent
 slots at once (20 per session, or `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, and
-a lower limit lowers the cap); on 2026-10-26 runs of 12, 9 and 5 parallel workers at the
-same time got launches refused and stalled the build queue for hours. The
+a lower limit lowers the cap); past the limit launches are refused. The
 script prints the cap it used.
 
 A unit with `items` takes 40 min plus 2.2 min per item, plus 30 min per 1000
-lines of every file over 2500 lines it owns (sonar-zero-5: 21 findings took 85
-min, 46 took 140, 64 with a 6500-line file took 315). A unit without `items`
+lines of every file over 2500 lines it owns. A unit without `items`
 takes its size's minutes: S 50, M 100, L 160. Recorded runs correct every
 number from the first one on (three prior runs' worth of weight), first over
 all projects and then over this project's own, so give every unit `items` and
 `touches`. The script also prints a p80, from the measured spread of recorded
 units (1.6 times the estimate until there are five), and a **Critical path**:
 the least the run can take however many workers it has. Show the p80 with the
-estimate: sonar-zero-5 was estimated at 6 h and took 13.4 h. A **Straggler
+estimate, since long runs have taken twice their estimate. A **Straggler
 risk** line names a unit that would dominate the run. Every unit gets a budget,
 twice its estimate (at least 60 min over it), in the plan file under
 `unit_estimates`. The script writes the schedule back into the plan file and
@@ -653,9 +651,9 @@ adjust and cancel. Building directly means:
   planner on Opus, its coder on Haiku and its reviews on Sonnet, exactly as
   in a batch run. Never build or review a unit in this session, and never
   launch a subagent for one without a run agent type or a `model`: either
-  runs the whole build on this session's model (Opus 5.5 on 2026-11-26, the
-  bug this rule fixes). The guard (section 8, "Safety guard") denies such an
-  `Agent` call when its prompt names a batch worktree;
+  runs the whole build on this session's model. The guard (section 8,
+  "Safety guard") denies such an `Agent` call when its prompt names a batch
+  worktree;
 - after the last gate, verify `<iwt>` once, in the background, as
   `<skill>/references/synthesis.md` section 3 does, and check the intake's
   acceptance criteria and verification scenarios; then open one PR as its
@@ -874,11 +872,11 @@ approved intake or approve the new one (a real failure, so it may ask).
 The ticket call finishes long before the workers; its notification may arrive
 while they run. Just note it.
 
-Each worktree gets its own `.env` that points at a private test database,
-`hive_pb_<name>_test`, cloned from the template (or, when that failed, created
-and migrated by the test setup). Workers and synthesis then
-run the DB suites side by side without deleting each other's rows. Never `cd`
-your own shell into a worktree.
+Each worktree gets its own `.env` that points at a private test database
+(named from the profile's `database.test_prefix`; see `profile.py`), cloned
+from the template (or, when that failed, created and migrated by the test
+setup). Workers and synthesis then run the DB suites side by side without
+deleting each other's rows. Never `cd` your own shell into a worktree.
 
 ## 5. Run the waves
 
@@ -933,8 +931,7 @@ unit's `risk` and `acs`), run `plan-waves.py` again, and build it in a later
 wave, with the finished unit's `intake.py unit` output plus the remaining
 items as its intent. Record it with `intake.py amend` (`--reason "straggler
 remainder"`). It is inside the scope the user approved; list it in the final
-message. sonar-zero-5 had nothing like this: its slowest
-unit ran 315 min and held its wave.
+message.
 
 **Turn budgets.** Each agent has a `maxTurns` budget in its agent file: worker
 300, Haiku coder 300, synthesis 400, about twice the longest run that
@@ -1170,7 +1167,8 @@ changes, dropping a non-test database. Your own session is affected by one
 rule only: an `Agent` call whose prompt names a batch worktree must use a
 run agent type or pass a `model`, so no unit silently inherits this session's
 model. Nothing else in your own session is checked. A
-copied (non-plugin) install has no guard. An agent that reports a guard
+copied install has no guard; every worktree's pre-push hook (`push-hook.sh`)
+still refuses those pushes, unless the profile sets `"push_hook": false`. An agent that reports a guard
 denial needs the user's decision: pass it on.
 
 ## 9. After the merge: the deploys

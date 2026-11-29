@@ -15,9 +15,9 @@ load beside the plugin's. The targets then serve the self-test and the
 installs.json lists the projects on this machine that use the skill:
 
     {"targets": [
-      {"root": "D:/Stuff/Quy/hive-factory", "patch": "patch-hive-factory.py",
+      {"root": "D:/Projects/contoso-app", "patch": "patch-contoso-app.py",
        "drop": ["scripts/ensure-bmad.sh"]},
-      {"root": "D:/Stuff/Quy/HealthPro"}
+      {"root": "D:/Projects/contoso-web"}
     ]}
 
 For each target it replaces <root>/.claude/skills/bmad-batch-build with this

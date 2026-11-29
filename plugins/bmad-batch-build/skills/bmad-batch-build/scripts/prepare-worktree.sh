@@ -131,15 +131,15 @@ fi
 # failures that pass when a suite runs alone. With --db-template the database
 # is cloned from the run's migrated template (lib-db.sh, db-template.sh), so
 # the suite finds it ready. When the clone fails (Postgres down, a connection
-# open on the template), hive-factory's test setup creates, migrates and seeds
-# <db>_test from DATABASE_URL as before, and a profiled project keeps the
+# open on the template), the test setup of a project with no profile creates,
+# migrates and seeds <db>_test from DATABASE_URL as before, and a profiled project keeps the
 # shared database in .env, since nothing would create its private one. A
 # project with no database gets none of this. *_FILE secrets stay in the main
 # checkout and are referenced by absolute path, never copied.
-db="hive_pb_$(db_ident "$name")"
 dbmode=$(db_mode "$root")
+db=$(db_name "$root" "$dbmode" "$name")
 if [ "$dbmode" != none ] && [ -n "$db_template" ]; then
-  target="$db$(db_suffix "$root" "$dbmode")"
+  target="$db$(db_conf "$root" "$dbmode" test_suffix)"
   if db_clone "$root" "$dbmode" "$db_template" "$target"; then
     echo "test database: $target, cloned from $db_template" >&2
   else
@@ -152,7 +152,7 @@ fi
 if [ -f "$root/.env" ] && [ "$dbmode" = none ]; then
   sed -E -e "s#^([A-Z_]+_FILE)=(secrets/.*)#\1=$root/\2#" "$root/.env" > "$wt/.env"
 elif [ -f "$root/.env" ]; then
-  sed -E -e "$(db_url "$dbmode" "$db")" -e "s#^([A-Z_]+_FILE)=(secrets/.*)#\1=$root/\2#" "$root/.env" > "$wt/.env"
+  sed -E -e "$(db_url "$root" "$dbmode" "$db")" -e "s#^([A-Z_]+_FILE)=(secrets/.*)#\1=$root/\2#" "$root/.env" > "$wt/.env"
 fi
 # Vitest starts one worker per CPU by default. With several suites running at
 # once across worktrees and sessions that crashed workers, so every run in this
@@ -169,6 +169,15 @@ printf '\nVITEST_MAX_FORKS=%s\nVITEST_MAX_THREADS=%s\nVITEST_MIN_FORKS=1\nVITEST
 hide .env
 
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A pre-push hook in this worktree alone refuses force pushes, remote
+# deletions and pushes to a protected branch, then runs the project's own
+# hook (push-hook.sh). The list matches guard.py's. "push_hook": false in the
+# profile skips it, and with it the repository-wide extensions.worktreeConfig.
+if [ "$(profile_get "$root" push_hook)" = False ]; then
+  echo "push hook: off (push_hook: false in the profile)" >&2
+else
+  bash "$scripts/push-hook.sh" install "$wt" main master develop trunk "$(profile_get "$root" base || echo main)" >&2
+fi
 heavy="$scripts/heavy.sh" bg="$scripts/bg.sh" app="$scripts/app-check.sh"
 # Python on Windows cannot open Git Bash's /c/... form, so the coverage reader
 # gets the mixed C:/... form.
@@ -315,10 +324,10 @@ cat > "$wt/_bmad/custom/bmad-build-auto.toml" <<EOF
 
 persistent_facts = [
   "The project root for this run is $wt. Every file read, edit, test and git command targets that directory. Never touch anything outside $wt: not the main checkout $root, and not any other worktree.",
-  "Run shell commands as \`cd $wt && ...\`, or use \`git -C $wt\`. Every command here is bash: with no Bash tool (PowerShell only, on Windows), run each one as bash -c '<command>' through PowerShell, writing a single quote inside it as two, and never translate it into PowerShell.",
+  "Run shell commands as \`cd $wt && ...\`, or use \`git -C $wt\`. Every command here is bash: with no Bash tool (PowerShell only, on Windows), pipe each one, unchanged, to \`bash $scripts/ps-bash.sh\` as a PowerShell verbatim here-string: a line @', the command, a line '@ | bash $scripts/ps-bash.sh. Nothing inside needs quoting; never translate it into PowerShell.",
   "Source files change only through the implementation subagent, review fixes included. For every fix round, launch a new \`${impl_type}\`${impl_fix} with the Agent tool in the foreground, giving it the spec path and the fixes. Never resume an earlier one with SendMessage: that runs in the background, and you would end your turn before the fixes land. This replaces step-04's instruction to re-engage the same implementation subagent. Never end your turn or hand back while a fix round is running. The parent edits only the spec and files under _bmad-output/. A failing test is fixed until it passes, with no round limit while the rounds make progress (otherwise only your budget stops it): fix the code, never weaken, skip or delete the test. When two fix rounds in a row leave the same tests failing with the same error, stop: record in the spec's review log the tests, the error and whether the cause looks like the code, the environment, a flaky test or a test the spec contradicts, and report it as the blocking condition. Any other failure (a typecheck or check) gets at most 2 fix rounds: if it still fails after the second, start no third; record it in the spec's review log and report it as the blocking condition.",
   "No single Bash call may run longer than 10 minutes; Claude Code moves a longer one to the background. Start anything that can take longer (the full suite, a build, an install) with \`bash $bg run $wt <name> \"<command>\"\` as a Bash call with run_in_background: true, and wait for it with one \`bash $bg wait $wt <name>\` per Bash call, repeated while it prints still running. Never wrap a wait in a loop, \`timeout\` or \`sleep\`. Logs and scratch files stay inside $wt. The one exception is {diff_file}, which steps 03 and 04 write to the system temp directory: keep it there, because inside $wt it would end up in the next diff.",
-  "Every subagent prompt you write yourself (a fix round, a reviewer, a helper) must say, in its own words: the skill's scripts are \`$heavy\`, \`$bg\` and \`$lcov\`, and no other copy (another copy's are refused), and after a compaction \`$paths_lookup\` prints them again (the one file outside $wt anyone may read; you can use it too); never call TaskStop or Monitor, which they cannot use (a stuck command ends at its time limit; wait for it with bg.sh); write files only inside $wt; do not commit. You commit the implementation subagent's work yourself, after it returns, so every commit carries your own trailer. Give one implementation subagent at most about 15 findings or 3 files per round, and run rounds one after another: parallel ones in one worktree share its test database and coverage folder (heavy.sh runs their tests one at a time anyway), and in sonar-zero-5 large rounds came back partial. To read coverage, run \`python $lcov <lcov file> <path part>\` instead of parsing lcov by hand: it handles CRLF, backslash paths and bun's lcov, and exits 2 when the lcov is empty.",
+  "Every subagent prompt you write yourself (a fix round, a reviewer, a helper) must say, in its own words: the skill's scripts are \`$heavy\`, \`$bg\` and \`$lcov\`, and no other copy (another copy's are refused), and after a compaction \`$paths_lookup\` prints them again (the one file outside $wt anyone may read; you can use it too); never call TaskStop or Monitor, which they cannot use (a stuck command ends at its time limit; wait for it with bg.sh); write files only inside $wt; do not commit. You commit the implementation subagent's work yourself, after it returns, so every commit carries your own trailer. Give one implementation subagent at most about 15 findings or 3 files per round, and run rounds one after another: parallel ones in one worktree share its test database and coverage folder (heavy.sh runs their tests one at a time anyway), and large rounds come back partial. To read coverage, run \`python $lcov <lcov file> <path part>\` instead of parsing lcov by hand: it handles CRLF, backslash paths and bun's lcov, and exits 2 when the lcov is empty.",
   "Write and change files with the Write or Edit tool. Never write a file or a script through a heredoc in Bash (\`cat > f <<'EOF'\`, \`python - <<'EOF'\`): quotes and backticks inside it break the shell, and the harness blocks the python one. Write the script to a file under $wt/_bmad-output/ with the Write tool, then run it.",
   "Workflow gaps: if the spec template has no baseline_revision, set it to the output of \`git -C $wt rev-parse HEAD\` before the first change. If _bmad-output/ is gitignored, commit the spec with \`git add -f\`. Exclude _bmad-output from git pathspecs with ':(exclude)_bmad-output'; the short form ':!_bmad-output' fails with 'Unimplemented pathspec magic'.",
   "Dependencies install in the background while you plan; planning needs only the checkout. Before any command that needs node_modules (tests, typecheck, build, lint), run \`bash $bg wait $wt install\`, again while it prints still running. If it prints failed, halt with its output as the blocking condition.",
@@ -334,7 +343,7 @@ $app_fact
 implementation_handoff = """
 Launch a subagent with no prior conversation context, using the \`${impl_type}\` agent (\`subagent_type: ${impl_type}\`${impl_extra}), with this prompt:
 
-> The project root is $wt. Every file you read or edit, and every command you run, must be inside that directory. Use absolute paths and \`cd $wt && ...\` for shell commands; with no Bash tool, only PowerShell, run each as bash -c '<command>'. Nothing outside $wt may change: not the main checkout $root, and not any other worktree.
+> The project root is $wt. Every file you read or edit, and every command you run, must be inside that directory. Use absolute paths and \`cd $wt && ...\` for shell commands; with no Bash tool, only PowerShell, pipe each one to bash $scripts/ps-bash.sh as a here-string (a line @', the command, a line '@ | bash $scripts/ps-bash.sh). Nothing outside $wt may change: not the main checkout $root, and not any other worktree.
 >
 > Dependencies may still be installing. Before you run any command, run \`bash $bg wait $wt install\`, again while it prints still running. If it prints failed, stop and report its output.
 >
