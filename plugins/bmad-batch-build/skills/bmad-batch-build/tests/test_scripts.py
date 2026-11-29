@@ -2016,6 +2016,30 @@ class TrackedBmad(unittest.TestCase):
         self.assertIn("The one exception is {diff_file}", toml)
 
 
+    def test_a_fresh_bmad_install_neither_tracked_nor_ignored_stays_out_of_status(self):
+        # The 0.22.6 smoke run: setup installed BMAD into a project that
+        # neither tracks nor ignores _bmad/ and .claude/, copy_in copied them
+        # into the worktree unhidden, and every unit failed its gate on a
+        # dirty tree.
+        bash = os.environ.get("SELF_TEST_BASH") or shutil.which("bash")
+        root, git = git_repo({".gitignore": ".claude/worktrees/\n", "package.json": "{}"})
+        for path in ("_bmad/core/config.yaml", "_bmad/custom/.keep", ".claude/skills/bmad-x/SKILL.md",
+                     ".claude/agents/a.md"):
+            os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+            with open(os.path.join(root, path), "w") as f:
+                f.write("x\n")
+        r = subprocess.run([bash, os.path.join(SCRIPTS, "prepare-worktree.sh"), root, "u1", "b1",
+                            "--no-install", "--base", "HEAD"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wt = r.stdout.strip().splitlines()[-1]
+        self.assertTrue(os.path.isfile(os.path.join(wt, ".claude", "skills", "bmad-x", "SKILL.md")))
+        status = subprocess.run(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+        # Hidden in the local exclude file only; nothing is committed.
+        self.assertEqual(subprocess.run(git + ["status", "--porcelain", "--", ".gitignore"],
+                                        capture_output=True, text=True).stdout, "")
+
+
 class MergeRejected(unittest.TestCase):
     """xt-ioc-backend's commit-msg hook rejected "merge: ...", and
     merge-units.sh reported a CONFLICT that did not exist."""
