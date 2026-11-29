@@ -10,9 +10,13 @@ import subprocess
 import tempfile
 import unittest
 
-for _var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
-    os.environ.pop(_var, None)
+import sys
+
+# Before anything else: no fixture may reach the caller's repository or
+# settings (see isolation.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolation  # noqa: E402
+isolation.apply()
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(SKILL, "scripts")
@@ -592,6 +596,146 @@ class LegacyInstall(unittest.TestCase):
         # Written once: a second setup leaves the profile alone.
         r = subprocess.run([BASH, os.path.join(SCRIPTS, "setup.sh"), root], capture_output=True, text=True, env=env)
         self.assertNotIn("PROFILE written", r.stdout)
+
+
+
+# --- Six repository shapes (change 5): detect's install, after_merge and
+# hotspots for each, and no script output that names a project it lacks. ----
+
+NPM_CI = "npm ci --no-audit --no-fund --loglevel=error"
+
+
+def single_app(root):
+    write(os.path.join(root, "package.json"), {"name": "shop", "scripts": {"test": "vitest run", "build": "vite build"},
+                                               "devDependencies": {"vitest": "2"}})
+    write(os.path.join(root, "package-lock.json"), "{}\n")
+    write(os.path.join(root, "vite.config.ts"), "export default {}\n")
+    write(os.path.join(root, "src", "a.ts"), "export const a = 1\n")
+
+
+def pnpm_workspace(root):
+    write(os.path.join(root, "package.json"), {"name": "mono", "private": True, "scripts": {"test": "pnpm -r test"}})
+    write(os.path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+    write(os.path.join(root, "pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n  - 'packages/*'\n")
+    write(os.path.join(root, ".gitignore"), "node_modules\ndist\n")
+    write(os.path.join(root, "packages", "types", "package.json"),
+          {"name": "@contoso/types", "exports": {".": {"types": "./dist/index.d.ts", "default": "./dist/index.js"}},
+           "scripts": {"build": "tsc"}})
+    write(os.path.join(root, "apps", "web", "package.json"),
+          {"name": "web", "scripts": {"test": "vitest run"}, "dependencies": {"@contoso/types": "workspace:*"},
+           "devDependencies": {"vitest": "2"}})
+    write(os.path.join(root, "db", "migrations", "001_init.sql"), "select 1;\n")
+
+
+def turbo_monorepo(root):
+    write(os.path.join(root, "package.json"), {"name": "turbo-mono", "private": True, "workspaces": ["apps/*", "packages/*"],
+                                               "scripts": {"test": "turbo run test"}, "devDependencies": {"turbo": "2"}})
+    write(os.path.join(root, "package-lock.json"), "{}\n")
+    write(os.path.join(root, "turbo.json"), '{"tasks": {"build": {"dependsOn": ["^build"]}}}\n')
+    write(os.path.join(root, ".gitignore"), "node_modules/\n**/dist/\n.turbo/\n")
+    write(os.path.join(root, "packages", "ui", "package.json"),
+          {"name": "@contoso/ui", "main": "./dist/index.js", "scripts": {"build": "tsup"}})
+    write(os.path.join(root, "packages", "config", "package.json"), {"name": "@contoso/config", "main": "./index.js"})
+    write(os.path.join(root, "apps", "site", "package.json"),
+          {"name": "site", "scripts": {"test": "jest"}, "dependencies": {"@contoso/ui": "*", "@contoso/config": "*"},
+           "devDependencies": {"jest": "29"}})
+    write(os.path.join(root, "apps", "site", "jest.config.js"), "module.exports = {}\n")
+
+
+def ts_references(root):
+    write(os.path.join(root, "package.json"), {"name": "refs", "scripts": {"test": "vitest run"},
+                                               "devDependencies": {"vitest": "2", "typescript": "5"}})
+    write(os.path.join(root, "package-lock.json"), "{}\n")
+    write(os.path.join(root, "tsconfig.json"), '{"files": [], "references": [{"path": "./packages/core"}, {"path": "./packages/cli"}]}\n')
+    write(os.path.join(root, "packages", "core", "tsconfig.json"), '{"compilerOptions": {"composite": true}}\n')
+    write(os.path.join(root, "packages", "cli", "tsconfig.json"), '{"references": [{"path": "../core"}]}\n')
+
+
+def python_codegen(root):
+    write(os.path.join(root, "pyproject.toml"), "[project]\nname = 'svc'\nversion = '0.1.0'\n")
+    write(os.path.join(root, "Makefile"), "codegen:\n\tdatamodel-codegen --input schema.json --output svc/models.py\n")
+    write(os.path.join(root, "svc", "migrations", "0001_init.py"), "\n")
+    write(os.path.join(root, "tests", "conftest.py"), "\n")
+
+
+def hive_shaped(root):
+    hive_factory(root)
+
+
+SHAPES = {
+    "single-package app": (single_app, {
+        "install": [{"dir": ".", "cmd": NPM_CI}],
+        "after_merge": [],
+        "hotspots": {"single_owner": [], "force_full": ["package-lock.json"]}}),
+    "pnpm workspace, shared types in dist/": (pnpm_workspace, {
+        "install": [{"dir": ".", "cmd": "pnpm install --frozen-lockfile"},
+                    {"dir": ".", "cmd": "pnpm --filter @contoso/types run build", "when_changed": ["packages/types/**"]}],
+        "after_merge": [{"dir": ".", "cmd": "pnpm --filter @contoso/types run build", "when_changed": ["packages/types/**"]}],
+        "hotspots": {"single_owner": ["packages/types/**", "db/migrations/**"],
+                     "force_full": ["packages/types/**", "db/migrations/**", "pnpm-lock.yaml"]}}),
+    "turbo monorepo": (turbo_monorepo, {
+        "install": [{"dir": ".", "cmd": NPM_CI},
+                    {"dir": ".", "cmd": "npx turbo run build --filter=@contoso/ui", "when_changed": ["packages/ui/**"]}],
+        "after_merge": [{"dir": ".", "cmd": "npx turbo run build --filter=@contoso/ui", "when_changed": ["packages/ui/**"]}],
+        "hotspots": {"single_owner": ["packages/ui/**"],
+                     "force_full": ["packages/ui/**", "package-lock.json", "jest.config.*"]}}),
+    "TypeScript project references": (ts_references, {
+        "install": [{"dir": ".", "cmd": NPM_CI},
+                    {"dir": ".", "cmd": "npx tsc -b", "when_changed": ["packages/core/**", "packages/cli/**"]}],
+        "after_merge": [{"dir": ".", "cmd": "npx tsc -b", "when_changed": ["packages/core/**", "packages/cli/**"]}],
+        "hotspots": {"single_owner": ["packages/core/**"],
+                     "force_full": ["packages/core/**", "package-lock.json", "tsconfig*.json"]}}),
+    "Python with a codegen step": (python_codegen, {
+        "install": [{"dir": ".", "cmd": "pip install -e ."}, {"dir": ".", "cmd": "make codegen"}],
+        "after_merge": [{"dir": ".", "cmd": "make codegen"}],
+        "hotspots": {"single_owner": ["svc/migrations/**"], "force_full": ["svc/migrations/**", "conftest.py"]}}),
+    "hive-factory shape": (hive_shaped, {
+        "install": [{"dir": ".", "cmd": NPM_CI}, {"dir": "apps", "cmd": "bun install --frozen-lockfile"},
+                    {"dir": ".", "cmd": "npm --workspace @hive/contracts run build",
+                     "when_changed": ["packages/contracts/**"]}],
+        "after_merge": [{"dir": ".", "cmd": "npm --workspace @hive/contracts run build",
+                         "when_changed": ["packages/contracts/**"]},
+                        {"dir": "apps", "cmd": "bun run contracts:sync", "when_changed": ["packages/contracts/**"]}],
+        "hotspots": {"single_owner": ["packages/contracts/**", "compose/db/migrations/**"],
+                     "force_full": ["packages/contracts/**", "compose/db/migrations/**", "bun.lock",
+                                    "package-lock.json", "vitest.config.*", "tsconfig*.json"]}}),
+}
+PROJECT_WORDS = ("@hive", "packages/contracts", "hive-factory")
+
+
+class Shapes(unittest.TestCase):
+    def build(self, shape):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = os.path.join(tmp, "repo")
+        os.makedirs(root)
+        subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+        SHAPES[shape][0](root)
+        return tmp, root
+
+    def test_detect_writes_the_expected_install_after_merge_and_hotspots(self):
+        for shape, (_, want) in SHAPES.items():
+            with self.subTest(shape=shape):
+                _, root = self.build(shape)
+                prof = profile.detect(root)
+                self.assertEqual({k: prof[k] for k in want}, want)
+
+    def test_no_script_output_names_a_project_the_repository_lacks(self):
+        affected = load("shapes_affected_words", "affected.py")
+        for shape, (fill, _) in SHAPES.items():
+            with self.subTest(shape=shape):
+                tmp, root = self.build(shape)
+                profile.save(root, profile.detect(root))
+                out = subprocess.run(["python3", os.path.join(SCRIPTS, "profile.py"), "show", root],
+                                     capture_output=True, text=True).stdout
+                out += json.dumps(affected.tests(root, "BASE", ["package-lock.json"]))
+                out += prepared_toml(tmp, profile.load(root), fill)
+                has = any(w in json.dumps(profile.detect(root)) for w in PROJECT_WORDS)
+                named = [w for w in PROJECT_WORDS if w in out]
+                if shape == "hive-factory shape":
+                    self.assertTrue(has and named)  # the fixture has them, so they show
+                else:
+                    self.assertEqual(named, [], shape)
 
 
 if __name__ == "__main__":
