@@ -120,6 +120,14 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.4:** SKILL.md becomes a short spine, 1230 lines down to 319. It
+  keeps the flow, the rules every phase needs and each section's heading;
+  each phase's instructions (set-up, intake, schedule and tickets, approval
+  and freeze, launch and waves, gate, synthesis, report) moved word for word
+  to `references/` and load when the run reaches that phase, so the
+  orchestrator no longer carries all of them through the run. The holdout
+  scenario writer's cost has its own role ("scenario") in the cost report,
+  the journal and the dashboard, instead of "other".
 - **0.22.3:** per-project adaptive estimation (`estimate.py`). Each project
   learns its own unit times: a fixed cost measured from its installs and
   test runs, plus minutes per item of each kind (finding, ac, bug,
