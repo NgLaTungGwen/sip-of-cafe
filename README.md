@@ -120,6 +120,21 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.23.0:** the harness is project-agnostic: no script or prompt names a
+  project's package or folder. `profile.py detect` now drafts the prebuild
+  steps (shared workspace packages built to a gitignored folder, through
+  turbo, nx, pnpm or lerna, `tsc -b`, or per package; code generation) into
+  `install` and `after_merge`, the package folders the suite doesn't reach
+  (`other_packages`), and `hotspots`: `single_owner` (the intake's one-owner
+  rule) and `force_full` (what makes a unit run the full suite). An
+  `after_merge` or `install` step with `when_changed` re-runs after a merge
+  only when those paths or a lockfile changed, and merge-units now reinstalls
+  before it runs them. Without a profile the scripts run what detect would
+  draft; the old one-project fallbacks are gone, and a legacy install gets
+  its first profile from setup. A profile becomes stale when a prebuild input
+  changes (workspace lists, `turbo.json`, `nx.json`, tsconfig references).
+  New fields are optional. Tested on six repository shapes, one of them laid
+  out like the old fallback, which picks the same commands as 0.22.4.
 - **0.22.6:** every agent names its tools; the worker, synthesis and the
   enhancer no longer just block MCP tools, so they lose WebFetch, WebSearch
   and anything Claude Code adds later. Worker and synthesis get Read, Grep,
