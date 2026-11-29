@@ -45,6 +45,26 @@ log_event = load("log_event", "log-event.py")
 
 SKILL_DIR = os.path.dirname(SCRIPTS)
 DASHBOARD_DIR = os.path.join(os.path.dirname(SKILL_DIR), "bmad-batch-dashboard")
+SPLIT_SKILL = os.path.join(os.path.dirname(SKILL_DIR), "bmad-batch-build-split", "SKILL.md")
+# The orchestrator's instructions: SKILL.md is a spine, and each phase's steps
+# live in one of these references, read when the run reaches that phase.
+PHASE_REFS = ("setup.md", "intake.md", "schedule.md", "approval.md", "launch.md", "gate.md",
+              "synthesis-dispatch.md", "report.md")
+
+
+def skill_file(*parts):
+    with open(os.path.join(SKILL_DIR, *parts), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def split_skill():
+    with open(SPLIT_SKILL, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def skill_instructions():
+    """SKILL.md and every phase reference, the text the orchestrator follows."""
+    return "\n".join([skill_file("SKILL.md")] + [skill_file("references", f) for f in PHASE_REFS])
 
 
 def frontmatter_errors(text):
@@ -954,7 +974,7 @@ class PrepareWorktree(unittest.TestCase):
         self.assertIn("A failing test is fixed until it passes, with no round limit", toml)
         self.assertIn("Any other failure (a typecheck or check) gets at most 2 fix rounds", toml)
         read = lambda *p: open(os.path.join(*p), encoding="utf-8").read()
-        skill = read(SKILL_DIR, "SKILL.md")
+        skill = skill_instructions()
         for text in ("**Two retries, then stop.**", "A failing test is the exception: fix the code until it passes",
                      "**Fix it, then leave it out (Recommended)**", "fix the unit in place",
                      "fewer than 2 fix attempts", "re-run it, at most twice;", "Resume one agent at most twice",
@@ -2140,6 +2160,17 @@ class Roles(unittest.TestCase):
             self.assertEqual(mod.role({"spawnDepth": 2, "agentType": "bmad-batch-planner"}, "{}"), "planner")
             self.assertEqual(mod.role({"spawnDepth": 2, "agentType": "general-purpose"}, fallback), "planner")
 
+    def test_the_scenario_writer_has_its_own_role(self):
+        # The orchestrator launches it (depth 1), so its cost landed on "other".
+        fallback = json.dumps({"message": {"content": "First read /s/agents/bmad-batch-scenario-writer.md and follow it as your standing instructions."}})
+        for mod in (load("cost_report", "cost-report.py"), journal):
+            self.assertEqual(mod.role({"spawnDepth": 1, "agentType": "bmad-batch-scenario-writer"}, "{}"), "scenario")
+            self.assertEqual(mod.role({"spawnDepth": 1, "agentType": "general-purpose"}, fallback), "scenario")
+        dash = open(os.path.join(DASHBOARD_DIR, "assets", "dashboard.html"), encoding="utf-8").read()
+        roles = json.loads("[" + re.search(r"var ROLES = \[(.*?)\]", dash).group(1) + "]")
+        self.assertIn("scenario", roles)
+        self.assertIn('scenario: "Scenario writer"', dash)
+
     def test_a_sonnet_planner_is_told_apart_by_its_model(self):
         cost = load("cost_report", "cost-report.py")
         turn = lambda model: {"type": "assistant", "message": {"model": model, "content": []}}
@@ -2187,7 +2218,7 @@ class AgentFiles(unittest.TestCase):
         # it reads files and writes one, and SKILL.md hands it the prompt file alone.
         writer = open(os.path.join(SKILL_DIR, "agents", "bmad-batch-scenario-writer.md"), encoding="utf-8").read()
         self.assertRegex(writer, r"(?m)^tools: Read, Write$")
-        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+        skill = skill_file("references", "intake.md")
         launch = skill[skill.index("**Holdout scenarios come from a second reader.**"):]
         launch = launch[:launch.index("Then delegate the code mapping")]
         self.assertIn("Source prompt: <runs>/<slug>-prompt.txt\nHoldout: <runs>/<slug>-holdout.md\n", launch)
@@ -2898,7 +2929,7 @@ class Guard(unittest.TestCase):
         matcher = hooks["hooks"]["PreToolUse"][0]["matcher"].split("|")
         self.assertIn("Agent", matcher)
         self.assertIn("Task", matcher)
-        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+        skill = skill_file("references", "approval.md")
         direct = skill[skill.index("Building directly means:"):skill.index("Approving it still approves")]
         self.assertIn("`<agents>bmad-batch-worker` per unit, one at a time", direct)
         self.assertIn("Never build or review a unit in this session", direct)
@@ -5045,9 +5076,8 @@ class Preflight(unittest.TestCase):
             self.assertEqual(out[1], f"postgres ok 127.0.0.1:{port}", stubs)
 
     def test_skill_md_runs_the_script(self):
-        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
-        self.assertIn('bash "<skill>/scripts/preflight.sh" "<root>"', skill)
-        self.assertNotIn("require('net').connect(55432", skill)
+        self.assertIn('bash "<skill>/scripts/preflight.sh" "<root>"', skill_file("references", "launch.md"))
+        self.assertNotIn("require('net').connect(55432", skill_instructions())
 
 
 class ProjectValues(unittest.TestCase):
@@ -5128,10 +5158,9 @@ class AfterTheRun(unittest.TestCase):
     when to read each one."""
 
     def test_every_pointer_names_a_section_that_exists(self):
-        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
-        split = open(os.path.join(os.path.dirname(SKILL_DIR), "bmad-batch-build-split", "SKILL.md"),
-                     encoding="utf-8").read()
-        ref = open(os.path.join(SKILL_DIR, "references", "after-the-run.md"), encoding="utf-8").read()
+        skill = skill_instructions()
+        split = split_skill()
+        ref = skill_file("references", "after-the-run.md")
         headings = set(re.findall(r"^## (.+)$", ref, re.M))
         self.assertEqual(headings, {"Tickets not linked", "Reviews after the PR opens", "Deploys", "Enhance the skill",
                                     "Clean-up"})
@@ -5146,6 +5175,82 @@ class AfterTheRun(unittest.TestCase):
             self.assertIn(moved, ref, moved)
             self.assertNotIn(moved, skill, moved)
         self.assertNotIn("Folded into section 1", skill)
+
+
+class SkillSpine(unittest.TestCase):
+    """SKILL.md was 1230 lines, loaded whole at the start and carried through
+    runs of hours, though each phase's steps are needed only at that phase.
+    It is now a spine: each phase's heading says what the phase does and which
+    reference to read when the run gets there."""
+
+    # The spine is in the orchestrator's context for the whole run, and every
+    # line of it is re-written at each cache miss. Steps needed at one phase go
+    # into a reference instead of pushing the spine past this budget.
+    SPINE_MAX_LINES = 400
+
+    def targets(self, text, prefix):
+        return set(re.findall(r"`<" + prefix + r">/references/([\w-]+\.md)`", text))
+
+    def anchors(self, text):
+        """Headings and bold paragraph leads (`**Pasted work items.**`): what a
+        quoted pointer may name."""
+        heads = set(re.findall(r"^#+ (.+?)\s*$", text, re.M))
+        return heads | set(re.findall(r"^\s*(?:- )?\*\*([^*]+?)\.?\*\*", text, re.M))
+
+    def test_the_spine_stays_short(self):
+        self.assertLessEqual(skill_file("SKILL.md").count("\n"), self.SPINE_MAX_LINES)
+
+    def test_every_phase_reference_is_read_once_from_the_spine(self):
+        skill = skill_file("SKILL.md")
+        for name in PHASE_REFS:
+            self.assertEqual(len(re.findall(r"Read\s+`<skill>/references/" + re.escape(name) + "`", skill)), 1, name)
+            first = skill_file("references", name).split("\n\n", 2)
+            self.assertTrue(first[0].startswith("# "), name)
+            self.assertTrue(first[1].startswith("Read ") and "mean what SKILL.md says" in " ".join(first[1].split()),
+                            name)
+
+    def test_every_named_reference_exists(self):
+        split = split_skill()
+        named = self.targets(skill_instructions(), "skill") | self.targets(split, "core")
+        named |= set(re.findall(r"`references/([\w-]+\.md)`", skill_instructions()))
+        self.assertTrue(set(PHASE_REFS) <= named)
+        for name in named:
+            self.assertTrue(os.path.isfile(os.path.join(SKILL_DIR, "references", name)), name)
+
+    def test_every_quoted_pointer_names_a_heading_that_exists(self):
+        split = split_skill()
+        spine = skill_file("SKILL.md")
+        texts = [(skill_file("SKILL.md"), "skill")] + [(skill_file("references", f), "skill") for f in PHASE_REFS]
+        checked = 0
+        for text, prefix in texts + [(split, "core")]:
+            for name, ref in re.findall(r'"([^"]+)"\s+in\s+`<' + prefix + r'>/references/([\w-]+\.md)`', text):
+                self.assertIn(name, self.anchors(skill_file("references", ref)), f"{name} in {ref}")
+                checked += 1
+            for name in re.findall(r'"([^"]+)"\s+in\s+SKILL\.md', text):
+                self.assertIn(name, self.anchors(spine), name)
+                checked += 1
+        self.assertGreater(checked, 5)
+        # The split skill's "section N" pointers land on a spine heading.
+        sections = re.findall(r"`<core>/SKILL\.md`\s+section\s+(\d)", split)
+        self.assertTrue(sections)
+        for n in sections:
+            self.assertRegex(spine, rf"(?m)^## {n}\. ", n)
+
+    def test_each_phase_heading_of_the_spine_is_in_its_reference(self):
+        # The spine keeps every section and step heading, so "section 6" or
+        # "Step 4" still resolves; the steps under it are in the file it names.
+        spine = skill_file("SKILL.md")
+        parts = re.split(r"(?m)^(#{2,3} .+)$", spine)
+        pointed = 0
+        for head, body in zip(parts[1::2], parts[2::2]):
+            refs = [r for r in re.findall(r"`(?:<skill>/)?references/([\w-]+\.md)`", body) if r in PHASE_REFS]
+            if refs:
+                title = head.lstrip("#").strip()
+                self.assertIn(title, self.anchors(skill_file("references", refs[0])), title)
+                pointed += 1
+        self.assertEqual(pointed, 13)
+        for heading in ("## 0. Set up", "## 1. Intake", "### Step 1. Draft", "### Step 5. Freeze", "## 9. After"):
+            self.assertIn("\n" + heading, spine)
 
 
 class VersionSource(unittest.TestCase):

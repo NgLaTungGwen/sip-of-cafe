@@ -74,7 +74,7 @@ When the user replies that they want it fixed: prepare a worktree from the lates
 `git -C "<root>" fetch origin <base> --quiet` then
 `bash "<skill>/scripts/prepare-worktree.sh" "<root>" "<slug>-deploy-fix" "<run branch>-deploy-fix" --base origin/<base>`
 (one Bash call, 10-minute timeout), and launch a fresh synthesis agent
-(SKILL.md section 7) on it with Final `yes`, New branch `no`, nothing to merge, and
+(`references/synthesis-dispatch.md`) on it with Final `yes`, New branch `no`, nothing to merge, and
 this line at the top of its prompt:
 `Deploy fix: the deploy pipeline <name> failed after PR <pr id> merged. Its log is <LOG file>. There is nothing to merge: read AGENTS.md and the log, find the cause (code, infrastructure code or the pipeline definition), fix it on this branch, then go on from section 3. The PR title starts with "fix(deploy):" and links the same tickets.`
 Synthesis verifies, reviews its own change, opens the follow-up PR and

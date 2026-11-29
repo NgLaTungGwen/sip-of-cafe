@@ -25,25 +25,32 @@ beside it.
 
 Read `<core>/SKILL.md` now and run the whole skill as written, with `<skill>`
 meaning `<core>` everywhere (its scripts, references and agents), and the
-changes below. Where they don't say otherwise, `<core>/SKILL.md` wins.
+changes below. `<core>/SKILL.md` is a short spine: at each phase it names the
+`<core>/references/` file that holds the phase's steps, and the changes below
+apply to those steps. Where they don't say otherwise, `<core>/SKILL.md` and
+its references win.
 
 ## Changes to bmad-batch-build
 
 ### Section 1: the intake
 
 Run the intake of `<core>/SKILL.md` section 1 as written: draft, readiness,
-one question round, schedule, the single approval, freeze. Its changes here:
+one question round (`<core>/references/intake.md`), schedule
+(`<core>/references/schedule.md`), the single approval and freeze
+(`<core>/references/approval.md`). Its changes here:
 
 Write `PR mode: one per unit` into `<runs>/<slug>.md`, so a resumed run keeps
 it.
 
-**Step 1, the units.** The split rules are the same, and **disjoint files**
-matter more here: each file goes into exactly one unit's PR, and a file two
+**Step 1, the units** (`<core>/references/intake.md`). The split rules are
+the same, and **disjoint files** matter more here: each file goes into
+exactly one unit's PR, and a file two
 independent units both touch joins them into one stack. Each unit should also
 be reviewable alone: one behaviour, one PR a reviewer can approve on its own,
 so give each unit the ACs its own PR delivers.
 
-**Schedule the units.** After `plan-waves.py` (and its `Set mode` command), run
+**Schedule the units** (`<core>/references/schedule.md`). After
+`plan-waves.py` (and its `Set mode` command), run
 
 ```bash
 python "<core>/scripts/split-prs.py" stacks "<runs>/<slug>-plan.json"
@@ -51,8 +58,9 @@ python "<core>/scripts/split-prs.py" stacks "<runs>/<slug>-plan.json"
 
 It prints where each unit's PR goes (`PR 3 -> on 1`) and a `PRS:` line.
 
-**Step 4, the single approval.** Add a **PR into** column to the table
-(`base`, or `on <unit id>`), and paste the `PRS:` line under the Mode line.
+**Step 4, the single approval** (`<core>/references/approval.md`). Add a
+**PR into** column to the table (`base`, or `on <unit id>`), and paste the
+`PRS:` line under the Mode line.
 The approval question counts PRs too, for example `Approve the split: 4
 units, 4 PRs in 2 stacks, about 300 min?`. The Approve option's preview ends
 with the `PRS:` line.
@@ -75,16 +83,17 @@ after a full verify of the branch.
 
 ### Section 4: launch
 
-Right after the fetch of step 1, record the base commit,
-`git -C "<root>" rev-parse origin/<base>` (or `<base>` with `REMOTE none`),
-and write that **sha** into `<runs>/<slug>-split.json` as `base`, and
-`<base>` as `base_branch`; a later fetch that moves `origin/<base>` must not
-change it. Add `worktree` = `<iwt>`.
+Right after the fetch of step 1 (`<core>/references/launch.md`), record the
+base commit, `git -C "<root>" rev-parse origin/<base>` (or `<base>` with
+`REMOTE none`), and write that **sha** into `<runs>/<slug>-split.json` as
+`base`, and `<base>` as `base_branch`; a later fetch that moves
+`origin/<base>` must not change it. Add `worktree` = `<iwt>`.
 
 ### Section 6: record each unit's commits at its gate
 
-As soon as a unit passes its gate (or the user keeps it, unreviewed or
-unverified), write its range into `<runs>/<slug>-split.json`:
+As soon as a unit passes its gate (`<core>/references/gate.md`), or the user
+keeps it, unreviewed or unverified, write its range into
+`<runs>/<slug>-split.json`:
 
 - **Lane unit:** `from` is the head the worker started from, the base the
   gate used; `to` is `git -C <iwt> rev-parse HEAD` right after the gate.
@@ -99,7 +108,8 @@ it. A unit fixed in place keeps its `from`; its `to` is the head after the fix.
 
 ### Section 7: the final synthesis
 
-Build the prompt from `<core>/references/synthesis.md` as usual. For the
+Build the prompt from `<core>/references/synthesis.md` as usual
+(`<core>/references/synthesis-dispatch.md`). For the
 final synthesis (`<final>` = `yes`) only, add this line at the top of its
 prompt:
 
@@ -109,7 +119,8 @@ Wave syntheses (`<final>` = `no`) are unchanged.
 
 A `stuck` reply from the split (an unowned file it can't place, a PR branch
 already pushed, a stack that fails on its own after two fixes) is handled as
-section 7 of `<core>/SKILL.md` describes.
+section 7 of `<core>/SKILL.md` describes
+(`<core>/references/synthesis-dispatch.md`).
 
 ### Section 8: report
 
@@ -126,7 +137,8 @@ code, so don't review each PR again (see "Reviews after the PR opens" in
   lower PR's changes again until it is retargeted or updated from `<base>`.
 - **Tickets:** each task closes when its own PR completes. The story is left
   open: close it after the last PR merges.
-- The units left out, and anything else from `<core>/SKILL.md` section 8.
+- The units left out, and anything else from `<core>/SKILL.md` section 8
+  (`<core>/references/report.md`).
 
 ### Section 9: deploys
 
