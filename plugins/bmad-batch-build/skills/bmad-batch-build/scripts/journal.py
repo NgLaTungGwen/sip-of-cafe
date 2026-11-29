@@ -17,7 +17,8 @@ Sources, all read by script so nothing depends on an agent remembering:
 - each agent's reply: a worker or synthesis that ended without it, the
   SKILL ISSUES line, and synthesis' REPAIRS, VERIFY and NOTES;
 - units dispatched more than once, agents resumed, turn budgets hit;
-- the run file's own notes (SKILL ISSUE, NOT READY, resumes, stuck units).
+- the run file's own notes (SKILL ISSUE, NOT READY, TICKETS pending, resumes,
+  stuck units).
 The journal only sorts and counts; deciding whose fault an item is belongs to
 the enhancer (references/enhancer.md).
 """
@@ -367,6 +368,7 @@ def build(session, slug=None, root=None, store=None, span=None, keep=None):
                     add("skill_issue", "run file", m.group(1)[:300])
                     continue
                 for pat, label in ((r"NOT READY[^.;]*", "gate"), (r"[Ee]nv note:[^.]*", "env"),
+                                   (r"TICKETS pending\b.*", "tickets"),
                                    (r"[^.]*\b(resume[ds]?|handed back)\b[^.]*", "resume"),
                                    (r"[^.]*\b(stuck|left out|abandoned|cancelled)\b[^.]*", "stuck")):
                     for hit in re.finditer(pat, s):

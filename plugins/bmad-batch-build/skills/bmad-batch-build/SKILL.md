@@ -835,8 +835,9 @@ approved intake or approve the new one (a real failure, so it may ask).
      one Bash call with `run_in_background: true` and a long timeout:
      `python "<skill>/scripts/<tickets script>" "<runs>/<slug>-tickets.json"`.
      The IDs are written back into that file. If the call fails, re-run it, at most twice;
-     it creates only what is still missing. If it still fails, carry on with the
-     build and report the error at the end. Tickets never block the code.
+     it creates only what is still missing. If it still fails, write
+     `TICKETS pending: <its last error line>` into the run file and carry on
+     with the build (step 8 reconciles it). Tickets never block the code.
    - **Wave 1's workers:** one foreground `Agent` call per unit for a parallel
      wave, or the first unit's worker for a lane wave, using the prompts in
      `<skill>/references/worker.md`. Each worker runs `bmad-build-auto`, which
@@ -1056,7 +1057,8 @@ The units left out are kept across waves too.
 Then:
 
 - **`RESULT: wave-green`:** start the next wave.
-- **`RESULT: pr`:** go to step 8.
+- **`RESULT: pr`:** if its `TICKETS:` line says not linked, write
+  `TICKETS pending: <why>` into the run file. Then go to step 8.
 - **`RESULT: stuck`:** show the failure in your message: what failed, the
   error lines and what synthesis already tried. Ask the decision synthesis
   named as one short question, its choices as the options, and add **Stop**,
@@ -1099,7 +1101,9 @@ Then end with a short summary:
 - the PR link
 - the tickets, with links: the story, each Task and which unit it belongs to,
   what was created and what was reused, and whether ADO or GitHub will close
-  them when the PR completes
+  them when the PR completes. When the run file says `TICKETS pending` or
+  synthesis's `TICKETS:` line says not linked, read "Tickets not linked" in
+  `<skill>/references/after-the-run.md` and give the user its command.
 - the units that were merged, and any that were left out. A left-out unit's
   Task stays open and isn't linked.
 - the repairs synthesis made, and its `REVIEW:` line: what the fresh review

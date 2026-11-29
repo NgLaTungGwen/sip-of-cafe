@@ -43,6 +43,15 @@ usage: python gh_tickets.py <plan.json> --link-pr <pr> --merged <unit> --unit-pr
 
 One PR per unit (bmad-batch-build-split): "Closes #task" for the unit's task
 and "Refs #story" for its story, so each PR closes only its own task.
+
+usage: python gh_tickets.py <plan.json> --link-only <pr> --merged <unit,...> [--unit-pr]
+
+Reconciles a PR that opened without its links (the run file says TICKETS
+pending): creates the issues still missing from the plan, as the first usage
+does, then writes the Work items: line as --link-pr does, in place of the
+"Tickets: not linked (...)" line synthesis left. The PR body is edited only
+when the line changes. Exits non-zero while an issue is still missing or
+unlinked, so it can simply be run again.
 """
 import json
 import os
@@ -82,6 +91,15 @@ def create(title: str, body: str, login: str):
 
 
 def main(path: str) -> None:
+    errors = create_missing(path)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        sys.exit(1)
+
+
+def create_missing(path: str) -> list:
+    """Creates the plan's issues whose id is null and writes their numbers
+    back; returns the errors."""
     if REPO is None:
         sys.exit("origin is not a GitHub repository")
     with open(path, encoding="utf-8") as f:
@@ -120,20 +138,26 @@ def main(path: str) -> None:
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=2, ensure_ascii=False)
-
-    if errors:
-        print("\n".join(errors), file=sys.stderr)
-        sys.exit(1)
+    return errors
 
 
-WORK_ITEMS = re.compile(r"^Work items:[^\r\n]*", re.M)  # a CRLF body keeps its \r
+# The links line, or the line synthesis writes when the PR opened without
+# them (a CRLF body keeps its \r).
+WORK_ITEMS = re.compile(r"^(?:Work items:|Tickets: not linked\b)[^\r\n]*", re.M)
 
 
 def with_work_items(body: str, line: str) -> str:
-    """The PR body with its Work items: line replaced by `line`, or `line`
-    added above the Claude Code footer (or at the end) when it has none."""
-    if WORK_ITEMS.search(body):
-        return WORK_ITEMS.sub(lambda _: line, body, count=1)
+    """The PR body with its Work items: (or Tickets: not linked) line replaced
+    by `line`, or `line` added above the Claude Code footer (or at the end)
+    when it has none. A second such line is dropped, so a stale "not linked"
+    never stays beside the links."""
+    hits = list(WORK_ITEMS.finditer(body))
+    if hits:
+        out, pos = body[:hits[0].start()] + line, hits[0].end()
+        for m in hits[1:]:
+            out += body[pos:m.start()]
+            pos = m.end() + (2 if body.startswith("\r\n", m.end()) else 1 if body.startswith("\n", m.end()) else 0)
+        return out + body[pos:]
     footer = body.find("🤖 Generated with")
     if footer == -1:
         return body.rstrip() + "\n\n" + line + "\n"
@@ -195,12 +219,13 @@ def link(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
         sys.exit("no merged unit has a ticket id")
     info = json.loads(gh("pr", "view", pr, "--repo", REPO, "--json", "body,baseRefName"))
     body = with_work_items(info["body"], line)
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8", newline="") as f:
-        f.write(body)
-    try:
-        gh("pr", "edit", pr, "--repo", REPO, "--body-file", f.name)
-    finally:
-        os.unlink(f.name)
+    if body != info["body"]:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8", newline="") as f:
+            f.write(body)
+        try:
+            gh("pr", "edit", pr, "--repo", REPO, "--body-file", f.name)
+        finally:
+            os.unlink(f.name)
     print(f"linked: {' '.join('#' + i for i in ids)}")
     if not close:
         print("close-on-complete: off (a unit was left out)")
@@ -218,14 +243,26 @@ def link(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
         sys.exit(f"not linked: {' '.join(sorted(missing))}")
 
 
+def link_only(path: str, pr: str, merged: set, unit_pr: bool = False) -> None:
+    """Creates what the plan still lacks, then links the PR (see the docstring)."""
+    errors = create_missing(path)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+    link(path, pr, merged, unit_pr)
+    if errors:
+        sys.exit(f"still missing: {len(errors)} issue(s) could not be created; run --link-only again")
+
+
 if __name__ == "__main__":
     # A Windows console is cp1252, which has no '≈' or '≤' (UnicodeEncodeError).
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    if "--link-pr" in sys.argv:
-        args = sys.argv[1:]
+    args = sys.argv[1:]
+    mode = next((m for m in ("--link-pr", "--link-only") if m in args), None)
+    if mode:
         merged = args[args.index("--merged") + 1].split(",") if "--merged" in args else []
-        link(args[0], args[args.index("--link-pr") + 1], set(merged), "--unit-pr" in args)
+        (link if mode == "--link-pr" else link_only)(args[0], args[args.index(mode) + 1], set(merged),
+                                                     "--unit-pr" in args)
     else:
         main(sys.argv[1])

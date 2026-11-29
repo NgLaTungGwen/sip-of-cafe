@@ -123,7 +123,8 @@ description, under 4000 characters:
    `--pr-ids <unit>=<pr id>,...` and update each description so its stack
    and AC references name the PR numbers.
 5. A `Story:` line naming the unit's story as `#id`, and a `Work items:`
-   line with the unit's task as `#id`.
+   line with the unit's task as `#id` (or `Tickets: not linked (<error>)`
+   when ticket creation failed, as in section 4 of `synthesis.md`).
 6. `## Not included`, in the first PR only, when units were left out.
 7. `## Open review findings`, in the PR of the unit whose files they are,
    from sections 3b and 3d (the `## Review` table holds the 3d ones).
@@ -135,7 +136,8 @@ PR tool allows. Record each PR's number and URL in `<state>`.
 
 ## S4. Link the tickets
 
-Skip with tickets off, failed, or no PR. One call per PR:
+Skip with tickets off, failed, or no PR. A call that still fails after two
+re-runs is handled as in section 5 of `synthesis.md`. One call per PR:
 
 ```bash
 python "<skill>/scripts/<tickets script>" "<tickets json>" --link-pr <pr id> --merged <unit> --unit-pr
@@ -174,7 +176,7 @@ line per PR and the merge order:
 RESULT: pr | stuck
 PRS: <unit n: url -> target; ...> | none (...)
 MERGE ORDER: <each stack in order, for example 1 -> 3 -> 4 | 2>
-TICKETS: <per PR: linked #ids, close-on-complete on or off; the story left open; or none>
+TICKETS: <per PR: linked #ids, close-on-complete on or off; the story left open; not linked (<why>); or none>
 MERGED: <unit titles>
 REPAIRS: ...
 VERIFY: <the <ibranch> checks, then each PR branch's build and typecheck>

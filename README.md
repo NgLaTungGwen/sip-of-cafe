@@ -840,7 +840,10 @@ Any other command goes through your normal permission rules.
   - Azure DevOps tickets need the Azure CLI with the `azure-devops`
     extension and `az devops configure` defaults. GitHub issues need `gh`
     signed in (`gh auth login`) with write access to the repository. If
-    ticket creation fails, the run carries on and reports it.
+    ticket creation still fails after two re-runs, the run carries on: the
+    run file says `TICKETS pending`, the PR says `Tickets: not linked (<why>)`,
+    and the summary gives the `--link-only` command that creates what is
+    missing and links it to the PR once the cause is fixed.
   - The PR opens on Azure DevOps (`az repos pr`) or GitHub (`gh pr`).
 
 ### Troubleshooting

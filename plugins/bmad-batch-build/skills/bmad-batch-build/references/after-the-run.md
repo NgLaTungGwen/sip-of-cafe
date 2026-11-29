@@ -4,6 +4,25 @@ The parts of a run that come after the summary, or later when the user asks.
 SKILL.md says when to read each one. `<skill>`, `<root>`, `<runs>`, `<slug>`,
 `<base>`, `<iwt>` and `<agents>` mean what SKILL.md says.
 
+## Tickets not linked
+
+The ticket script still failed after its two re-runs (`TICKETS pending` in
+the run file), or synthesis could not link the PR (`TICKETS: not linked`), so
+the PR says `Tickets: not linked (<why>)`. Once the cause is fixed (an expired
+`az login` or `gh auth`, a missing permission), one command creates what is
+still missing and links only what the PR lacks:
+
+```bash
+cd "<root>" && python "<skill>/scripts/<tickets script>" "<runs>/<slug>-tickets.json" --link-only <pr id> --merged <the merged units, n,n,...>
+```
+
+In a split run, give one command per PR, with that PR's unit and `--unit-pr`.
+Give the user the command filled in, with absolute paths, so a later session
+can run it. It replaces the PR's `Tickets: not linked` line with the
+`Work items:` line, and exits non-zero while something is still missing, so
+it can simply be run again. When it succeeds, write `TICKETS linked` into the
+run file.
+
 ## Reviews after the PR opens
 
 The code was reviewed on the integration branch before the PR opened

@@ -454,6 +454,18 @@ class Journal(unittest.TestCase):
         j = journal.build(self.session, "run", "D:/repo", self.store)
         self.assertEqual(j["counts"].get("missing_reply"), 1)
 
+    def test_tickets_pending_in_the_run_file_is_a_problem(self):
+        """#21: a ticket script that still failed after its re-runs was only
+        mentioned at the end; the run file's TICKETS pending line now reaches
+        the journal and the report."""
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": self.store}):
+            rf = os.path.join(journal.run_dir.run_dir("D:/repo", "run", create=True), "run.md")
+            with open(rf, "w", encoding="utf-8") as fh:
+                fh.write("# run\nTICKETS pending: az boards failed: TF400813. Not authorized.\n")
+            j = journal.build(self.session, "run", "D:/repo", self.store)
+        notes = [it["detail"] for it in j["items"] if it["who"] == "run file (tickets)"]
+        self.assertEqual(notes, ["TICKETS pending: az boards failed: TF400813. Not authorized."])
+
 
 class LogEvent(unittest.TestCase):
     def test_error_line_is_the_last_error(self):
@@ -1425,6 +1437,133 @@ class Setup(unittest.TestCase):
     def test_gh_link_missing_reference(self):
         _, _, _, code = self.link_case(["1", "2"], closing=["3", "4"])
         self.assertEqual(code, "not linked: 5")
+
+    def test_gh_link_only_replaces_the_not_linked_line(self):
+        """#21: a PR opened while the ticket script failed. --link-only creates
+        the missing issue and puts the Work items: line where synthesis wrote
+        "Tickets: not linked", without a second line."""
+        tickets = load("gh_tickets", "gh_tickets.py")
+        written = []
+        body = "Summary\r\nTickets: not linked (gh api failed: 502)\r\nWork items: Refs #3\r\nEnd"
+
+        def replies(args, stdin):
+            if args[:2] == ("api", "user"):
+                return "me"
+            if args[-2:] == ("--input", "-") and args[3].endswith("/issues"):
+                return json.dumps({"number": 5, "id": 1005})
+            if args[:2] == ("pr", "view") and "body,baseRefName" in args:
+                return json.dumps({"body": body, "baseRefName": "develop"})
+            if args[:2] == ("pr", "edit"):
+                with open(args[args.index("--body-file") + 1], encoding="utf-8", newline="") as f:
+                    written.append(f.read())
+            if args[:2] == ("repo", "view"):
+                return "main"
+            return ""
+        calls = self.fake_gh(tickets, replies)
+        path = self.write_plan({
+            "stories": [{"key": "s1", "id": 3, "title": "S", "description": ""}],
+            "tasks": [{"unit": 1, "story": "s1", "id": 4, "title": "A", "description": ""},
+                      {"unit": 2, "story": "s1", "id": None, "title": "B", "description": "b"}]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            tickets.link_only(path, "9", {"1", "2"})
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual([t["id"] for t in json.load(f)["tasks"]], [4, 5])
+        self.assertEqual(written, ["Summary\r\nWork items: Closes #3, Closes #4, Closes #5\r\nEnd"])
+        self.assertEqual(sum(1 for a, _ in calls if a[-2:] == ("--input", "-") and a[3].endswith("/issues")), 1)
+
+    def test_gh_link_only_links_what_exists_and_fails_while_one_is_missing(self):
+        tickets = load("gh_tickets", "gh_tickets.py")
+        written = []
+
+        def replies(args, stdin):
+            if args[:2] == ("api", "user"):
+                return "me"
+            if args[-2:] == ("--input", "-") and args[3].endswith("/issues"):
+                raise RuntimeError("gh api -X failed: 502")
+            if args[:2] == ("pr", "view") and "body,baseRefName" in args:
+                return json.dumps({"body": "Summary\nTickets: not linked (502)\n", "baseRefName": "main"})
+            if args[:2] == ("pr", "edit"):
+                with open(args[args.index("--body-file") + 1], encoding="utf-8", newline="") as f:
+                    written.append(f.read())
+            return ""
+        self.fake_gh(tickets, replies)
+        path = self.write_plan({
+            "stories": [{"key": "s1", "id": 3, "title": "S", "description": ""}],
+            "tasks": [{"unit": 1, "story": "s1", "id": 4, "title": "A", "description": ""},
+                      {"unit": 2, "story": "s1", "id": None, "title": "B", "description": "b"}]})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exit_:
+                tickets.link_only(path, "9", {"1", "2"})
+        self.assertIn("still missing", str(exit_.exception.code))
+        # Unit 2 has no issue, so not every task is in the PR: Refs, not Closes.
+        self.assertEqual(written, ["Summary\nWork items: Refs #3, Refs #4\n"])
+
+    def test_gh_link_leaves_an_unchanged_body_alone(self):
+        tickets = load("gh_tickets", "gh_tickets.py")
+        calls = self.fake_gh(tickets, lambda args, stdin: json.dumps(
+            {"body": "x\nWork items: Refs #3, Refs #4\n", "baseRefName": "main"}) if args[:2] == ("pr", "view") else "")
+        path = self.write_plan(self.PLAN2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            tickets.link(path, "9", {"1"})
+        self.assertFalse(any(a[:2] == ("pr", "edit") for a, _ in calls))
+
+    PLAN2 = {"stories": [{"key": "s1", "id": 3, "title": "S", "description": ""}],
+             "tasks": [{"unit": 1, "story": "s1", "id": 4, "title": "A", "description": ""},
+                       {"unit": 2, "story": "s1", "id": 5, "title": "B", "description": ""}]}
+
+    def test_ado_link_only_adds_only_what_the_pr_lacks(self):
+        ado = load("ado_tickets", "ado_tickets.py")
+        calls, linked, described = [], {"4"}, []
+
+        def az(*args):
+            calls.append(args)
+            if args[:3] == ("account", "show", "--query"):
+                return "me@contoso.com"
+            if args[:3] == ("boards", "work-item", "create"):
+                return "5"
+            if args[:4] == ("repos", "pr", "work-item", "list"):
+                return "\n".join(sorted(linked))
+            if args[:4] == ("repos", "pr", "work-item", "add"):
+                linked.update(args[args.index("--work-items") + 1:args.index("-o")])
+            if args[:3] == ("repos", "pr", "show"):
+                return json.dumps(described[-1] if described else "Summary\r\nTickets: not linked (az: TF401019)\r\nEnd")
+            if args[:3] == ("repos", "pr", "update") and "--description" in args:
+                with open(args[args.index("--description") + 1][1:], encoding="utf-8", newline="") as f:
+                    described.append(f.read())
+            if args[:3] == ("boards", "query", "--wiql"):
+                return "4\n5"
+            return ""
+        ado.az = az
+        path = self.write_plan(json.loads(json.dumps(self.PLAN2)))
+        with open(path, "r+", encoding="utf-8") as f:
+            plan = json.load(f)
+            plan["tasks"][1]["id"] = None
+            f.seek(0), f.truncate(), json.dump(plan, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ado.link_only(path, "9", {"1", "2"})
+        adds = [a for a in calls if a[:4] == ("repos", "pr", "work-item", "add")]
+        self.assertEqual([a[a.index("--work-items") + 1:a.index("-o")] for a in adds], [("3", "5")])
+        self.assertEqual(described, ["Summary\r\nWork items: #3 #4 #5\r\nEnd"])
+        self.assertIn(("repos", "pr", "update", "--id", "9", "--transition-work-items", "true", "-o", "none"), calls)
+        # Run again: nothing left to add, and the description is already right.
+        calls.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            ado.link_only(path, "9", {"1", "2"})
+        self.assertFalse([a for a in calls if a[:4] == ("repos", "pr", "work-item", "add")])
+        self.assertEqual(len(described), 1)
+
+    def test_ado_link_pr_still_adds_every_id(self):
+        ado = load("ado_tickets", "ado_tickets.py")
+        calls = []
+
+        def az(*args):
+            calls.append(args)
+            return "3\n4" if args[:4] == ("repos", "pr", "work-item", "list") else ""
+        ado.az = az
+        with contextlib.redirect_stdout(io.StringIO()):
+            ado.link(self.write_plan(self.PLAN2), "9", {"1"})
+        self.assertEqual([a[:4] for a in calls if a[:2] == ("repos", "pr")],
+                         [("repos", "pr", "work-item", "add"), ("repos", "pr", "work-item", "list")])
 
 
 class NewRepo(unittest.TestCase):
@@ -4265,7 +4404,8 @@ class AfterTheRun(unittest.TestCase):
                      encoding="utf-8").read()
         ref = open(os.path.join(SKILL_DIR, "references", "after-the-run.md"), encoding="utf-8").read()
         headings = set(re.findall(r"^## (.+)$", ref, re.M))
-        self.assertEqual(headings, {"Reviews after the PR opens", "Deploys", "Enhance the skill", "Clean-up"})
+        self.assertEqual(headings, {"Tickets not linked", "Reviews after the PR opens", "Deploys", "Enhance the skill",
+                                    "Clean-up"})
         for text in (skill, split):
             named = re.findall(r'"([^"]+)"\s+in\s+`<(?:skill|core)>/references/after-the-run\.md`', text)
             named += re.findall(r'"([^"]+)"\s+in\s+that file', text)

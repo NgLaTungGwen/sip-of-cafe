@@ -465,7 +465,9 @@ Once every check is green and Final is `yes`:
    scenario goes under the notes, with its Given/When/Then.
 4. Keep the description under 4000 characters.
 5. Add a `Work items:` line that lists the stories and the merged units'
-   tasks as `#id`, so a reviewer can click through.
+   tasks as `#id`, so a reviewer can click through. When Tickets says
+   `none: <error>`, write `Tickets: not linked (<error>)` instead, so the PR
+   itself shows the links are missing (`--link-only` replaces that line later).
 6. A `## Review` section: the `SCORE all` line of section 3d, the
    rounds run, and the findings table
    (`review-pack.py table ... --unit <id>` for each unit, or the open and
@@ -516,7 +518,9 @@ also turns on close-on-complete, and then leaves out a story that still has
 open tasks outside this PR (it prints `story #<id> not linked`): name that
 story in the PR description instead. It prints the linked IDs and whether
 close-on-complete is on, and exits non-zero if an ID didn't link. The `az`
-calls take up to a minute each.
+calls take up to a minute each. If it still fails after two re-runs, put
+`Tickets: not linked (<its last error line>)` in the PR description in place
+of the `Work items:` line, and reply `TICKETS: not linked (<that line>)`.
 
 With `gh_tickets.py` the links are the PR description's `Work items:` line,
 which the script rewrites: `Closes #n` for each issue when no unit was left
@@ -575,7 +579,7 @@ Reply with exactly these lines and nothing else:
 ```text
 RESULT: pr | wave-green | stuck
 PR: <url, or none>
-TICKETS: <linked #ids; whether close-on-complete is on; or none>
+TICKETS: <linked #ids; whether close-on-complete is on; not linked (<why>); or none>
 MERGED: <unit titles>
 REPAIRS: <one line per fix(merge) commit, or none>
 VERIFY: <each check and its pass or fail result>
