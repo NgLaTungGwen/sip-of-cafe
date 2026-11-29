@@ -39,6 +39,9 @@ root=${root//\\//}
 shift 3
 . "$(dirname "${BASH_SOURCE[0]}")/lib-profile.sh"
 . "$(dirname "${BASH_SOURCE[0]}")/lib-db.sh"
+# Every command the worker gets comes from the profile (or the detected one):
+# without a Python to read it, the facts would say the project runs no tests.
+[ -n "$PROFILE_PY" ] || { echo "prepare-worktree: no Python 3 to read the project profile with" >&2; exit 2; }
 install=1 base=$(base_ref "$root") agents="" db_template="" intake="" unit="" iface=""
 while [ $# -gt 0 ]; do
   case $1 in

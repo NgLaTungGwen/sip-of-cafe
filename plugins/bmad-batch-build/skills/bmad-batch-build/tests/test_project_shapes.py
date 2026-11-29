@@ -738,5 +738,31 @@ class Shapes(unittest.TestCase):
                     self.assertEqual(named, [], shape)
 
 
+
+class NoPython(unittest.TestCase):
+    """Every command comes from the profile now, so a script that cannot read
+    it stops instead of installing nothing or telling the worker the project
+    runs no tests."""
+
+    def test_the_scripts_stop_without_a_python_to_read_the_profile(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        stubs = os.path.join(tmp, "stubs")
+        for name in ("python3", "python", "py"):
+            write(os.path.join(stubs, name), "#!/bin/sh\nexit 1\n")
+            os.chmod(os.path.join(stubs, name), 0o755)
+        root = os.path.join(tmp, "repo")
+        single_app(root)
+        subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+        env = dict(GIT_ENV, PATH=stubs + os.pathsep + os.environ["PATH"], BMAD_HEAVY_DIR=os.path.join(tmp, "heavy"))
+        for args in (["install-deps.sh", root], ["verify.sh", root], ["merge-units.sh", root],
+                     ["prepare-worktree.sh", root, "u1", "b1", "--no-install"]):
+            with self.subTest(script=args[0]):
+                r = subprocess.run([BASH, os.path.join(SCRIPTS, args[0]), *args[1:]], capture_output=True, text=True,
+                                   env=env)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("no Python 3 to read the project profile", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
