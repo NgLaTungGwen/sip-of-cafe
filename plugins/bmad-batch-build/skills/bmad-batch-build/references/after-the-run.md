@@ -112,10 +112,17 @@ It rebases the branch onto the latest source, re-runs the self-test, pushes,
 and installs it: on a machine with the plugin installed it updates the
 plugin (`claude plugin update`), otherwise it copies the skill into every
 project in `~/.claude/bmad-batch-runs/install/installs.json`. Tell the user
-to start a new session to load it.
+to start a new session to load it, and give them the rollback command the
+script printed (`ship: to undo it: ...`), with a line on what it does: it
+restores the release before this one as a new, higher version (history is
+kept), with the same self-test, push and install; `--rollback <version>`
+restores a named release instead, and a second rollback goes one release
+further back. Run it the same way when the user says "roll it back".
 Unshipped drafts are the `enhance/*` branches in
 `~/.claude/bmad-batch-runs/src/sip-of-cafe`; the decisions are in
-`~/.claude/bmad-batch-runs/enhance-log.md`.
+`~/.claude/bmad-batch-runs/enhance-log.md`, and every ship and rollback, with
+its version, commit, date and the version each place now runs, in
+`~/.claude/bmad-batch-runs/releases.jsonl`.
 
 `python "<skill>/scripts/runs-summary.py"` compares all recorded runs by skill
 version; with `--problems` it lists the problems that recur across runs.

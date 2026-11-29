@@ -4659,5 +4659,130 @@ class InheritedGitEnv(unittest.TestCase):
         self.assertLess(unset.start(), text.index('for f in "$skill"/scripts/*.sh'))
 
 
+class Rollback(unittest.TestCase):
+    """#4: a ship went to every project at once with no way back but a new
+    hand-made fix, and nothing recorded which version each place ran."""
+
+    REL = "plugins/bmad-batch-build"
+
+    def setUp(self):
+        rel = self.REL
+        self.origin, self.git = git_repo({
+            f"{rel}/.claude-plugin/plugin.json": json.dumps({"name": "bmad-batch-build", "version": "0.21.4"}) + "\n",
+            # Drifted, as before 0.21.6: the higher of the two is the version.
+            f"{rel}/skills/bmad-batch-build/VERSION": "0.17.3 2026-11-18\n",
+            f"{rel}/skills/bmad-batch-build/scripts/self-test.sh": "#!/usr/bin/env bash\nexit 0\n",
+            f"{rel}/skills/bmad-batch-build/scripts/install-skill.py": "",
+            f"{rel}/a.txt": "z\n"})
+        self.commit({f"{rel}/.claude-plugin/plugin.json": json.dumps({"name": "bmad-batch-build", "version": "0.21.5"}) + "\n",
+                     f"{rel}/a.txt": "a\n"}, "release 0.21.5")
+        subprocess.run(self.git + ["config", "receive.denyCurrentBranch", "updateInstead"], check=True)
+        self.store = tempfile.mkdtemp().replace("\\", "/")
+        self.home = tempfile.mkdtemp()
+        self.src = os.path.join(self.store, "src", "sip-of-cafe")
+        subprocess.run(["git", "clone", "-q", self.origin, self.src], check=True)
+        self.proj = tempfile.mkdtemp().replace("\\", "/")
+        os.makedirs(os.path.join(self.proj, ".claude", "skills", "bmad-batch-build"))
+        with open(os.path.join(self.proj, ".claude", "skills", "bmad-batch-build", "VERSION"), "w") as fh:
+            fh.write("0.21.6 2026-11-29\n")
+        os.makedirs(os.path.join(self.store, "install"))
+        with open(os.path.join(self.store, "install", "installs.json"), "w") as fh:
+            json.dump({"targets": [{"root": self.proj}]}, fh)
+        for d in (self.origin, self.store, self.home, self.proj):
+            self.addCleanup(shutil.rmtree, d, True)
+
+    def commit(self, files, msg):
+        for path, text in files.items():
+            with open(os.path.join(self.origin, path), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        subprocess.run(self.git + ["commit", "-q", "-am", msg], check=True)
+
+    def ship(self, *args):
+        env = dict(os.environ, BMAD_RUNS_DIR=self.store, HOME=self.home, USERPROFILE=self.home,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        return subprocess.run([bash_path(), os.path.join(SCRIPTS, "ship-enhancement.sh"), *args],
+                              capture_output=True, text=True, env=env)
+
+    def show(self, path):
+        r = subprocess.run(self.git + ["show", f"main:{self.REL}/{path}"], capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else None
+
+    def version(self):
+        return json.loads(self.show(".claude-plugin/plugin.json"))["version"], self.show("skills/bmad-batch-build/VERSION").split()[0]
+
+    def log(self):
+        with open(os.path.join(self.store, "releases.jsonl"), encoding="utf-8") as fh:
+            return [json.loads(x) for x in fh]
+
+    def draft(self):
+        sgit = ["git", "-C", self.src, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(sgit + ["checkout", "-q", "-b", "enhance/x"], check=True)
+        with open(os.path.join(self.src, self.REL, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("b\n")
+        with open(os.path.join(self.src, self.REL, "new.txt"), "w", encoding="utf-8") as fh:
+            fh.write("new\n")
+        subprocess.run(sgit + ["add", "-A"], check=True)
+        subprocess.run(sgit + ["commit", "-q", "-m", "fix: x"], check=True)
+        subprocess.run(sgit + ["checkout", "-q", "main"], check=True)
+
+    def test_ship_then_roll_back_twice_as_new_versions(self):
+        self.draft()
+        r = self.ship("enhance/x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--rollback", r.stdout)
+        head = subprocess.run(self.git + ["rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+        row = self.log()[0]
+        self.assertEqual((row["action"], row["version"], row["commit"], row["branch"], row["install_exit"]),
+                         ("ship", "0.21.6", head, "enhance/x", 0))
+        self.assertRegex(row["date"], r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual((row["plugin"], row["targets"]), (None, [{"root": self.proj, "version": "0.21.6"}]))
+        # The source clone was fast-forwarded, at the very end.
+        self.assertEqual(subprocess.run(["git", "-C", self.src, "rev-parse", "HEAD"], capture_output=True,
+                                        text=True).stdout.strip(), head)
+
+        r = self.ship("--rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version(), ("0.21.7", "0.21.7"))
+        self.assertEqual(self.show("a.txt"), "a\n")
+        self.assertIsNone(self.show("new.txt"))  # added by the bad release: gone
+        row = self.log()[1]
+        self.assertEqual((row["action"], row["version"], row["restores"]), ("rollback", "0.21.7", "0.21.5"))
+        # History is kept: the bad release is still there, under the rollback.
+        subjects = subprocess.run(self.git + ["log", "--format=%s", "main"], capture_output=True, text=True).stdout
+        self.assertEqual(subjects.splitlines()[:2], ["revert(bmad-batch-build): roll back to 0.21.5", "fix: x"])
+
+        # A second rollback goes further back instead of re-shipping 0.21.6.
+        r = self.ship("--rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.version(), ("0.21.8", "0.21.8"))
+        self.assertEqual(self.show("a.txt"), "z\n")
+        self.assertEqual(self.log()[2]["restores"], "0.21.4")
+        with open(os.path.join(self.store, "enhance-log.md"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        self.assertTrue(lines[0].startswith("- shipped enhance/x as "))
+        self.assertTrue(lines[2].startswith("- rolled back to 0.21.4 as "), lines)
+
+        # A named version comes back too, even one that is not the latest.
+        r = self.ship("--rollback", "0.21.6")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.version()[0], self.show("new.txt")), ("0.21.9", "new\n"))
+
+    def test_a_rollback_that_cannot_be_done_pushes_nothing(self):
+        for args, why in ((("--rollback", "9.9.9"), "no release 9.9.9"),
+                          (("--rollback", "0.21.5"), "not older than the current release 0.21.5"),
+                          (("--rollback", "--force"), "usage:"),
+                          (("--rollback", "0.21.4", "x"), "usage:")):
+            r = self.ship(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn(why, r.stdout, args)
+        r = self.ship("--rollback")  # to 0.21.4, then nothing is older
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = subprocess.run(self.git + ["rev-parse", "main"], capture_output=True, text=True).stdout
+        r = self.ship("--rollback")
+        self.assertIn("no release before 0.21.4; nothing pushed", r.stdout)
+        self.assertEqual(subprocess.run(self.git + ["rev-parse", "main"], capture_output=True, text=True).stdout, before)
+        self.assertEqual(len(self.log()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

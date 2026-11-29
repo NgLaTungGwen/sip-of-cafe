@@ -902,8 +902,17 @@ Everyone else skips it.
    one where a session ran the skill in the last 15 minutes (`--force`
    overrides that); `--copy` forces copying even when the plugin is
    installed. Start a new session after a ship to load the new version.
+4. **Roll back:** a bad release is undone with
+   `scripts/ship-enhancement.sh --rollback [<version>]` (the ship prints the
+   exact command). It restores the plugin as the release before the current
+   one (or `<version>`) left it, as a new, higher version, never rewriting
+   history, then self-tests, pushes and installs it like a ship. A second
+   rollback goes one release further back.
 
-The decisions are logged in `~/.claude/bmad-batch-runs/enhance-log.md`.
+The decisions are logged in `~/.claude/bmad-batch-runs/enhance-log.md`, and
+every ship and rollback in `~/.claude/bmad-batch-runs/releases.jsonl`: version,
+commit, date, the user-scope plugin's version and the version copied into each
+project in `installs.json`.
 
 ### Recent changes
 
