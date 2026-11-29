@@ -5391,7 +5391,7 @@ class InheritedGitEnv(unittest.TestCase):
 
 
 # What a copy of the skill needs for self-test.sh to run.
-SELF_TEST_SCRIPTS = ("self-test.sh",)
+SELF_TEST_SCRIPTS = ("self-test.sh", "repo-state.sh")
 
 
 class ScratchRepo:
@@ -5445,6 +5445,68 @@ class SelfTestRun(ScratchRepo, unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.path.join(env["HOME"], ".gitconfig"))
         self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
         self.assertEqual([env[v] for v in isolation.XDG_VARS], [None] * len(isolation.XDG_VARS))
+
+    def test_self_test_fails_when_a_test_writes_into_the_repository(self):
+        skill = os.path.join(self.repo, "skill")
+        code, out = self.self_test(skill, f"subprocess.run(['git', '-C', {skill!r}, 'config', 'fixture.marker', 'x'])")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL repo guard", out)
+        self.assertIn("> fixture.marker=x", out)
+
+    def test_self_test_passes_the_guard_when_nothing_changed(self):
+        code, out = self.self_test(os.path.join(self.repo, "skill"), "pass")
+        self.assertEqual(code, 0, out)
+        self.assertIn("repo guard: ok", out)
+
+    def test_self_test_skips_the_guard_outside_git(self):
+        code, out = self.self_test(os.path.join(self.tmp, "plain", "skill"), "pass")
+        self.assertEqual(code, 0, out)
+        self.assertIn("repo guard: skipped", out)
+
+
+class RepoState(ScratchRepo, unittest.TestCase):
+    """repo-state.sh, which self-test.sh compares before and after the tests:
+    test settings once landed in the developer's real .git and nothing
+    noticed."""
+
+    def state(self, where=None):
+        r = subprocess.run([bash_path(), os.path.join(SCRIPTS, "repo-state.sh"), where or self.repo],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_each_kind_of_stray_write_changes_the_state(self):
+        def hook(name):
+            return lambda: self.write(os.path.join(self.repo, ".git", "hooks", name), "#!/bin/sh\n")
+        mutations = {
+            "config": lambda: self.git("config", "fixture.marker", "written"),
+            "hook": hook("pre-commit"),
+            "exclude": lambda: self.write(os.path.join(self.repo, ".git", "info", "exclude"), "fixture\n"),
+            "worktree": lambda: self.git("worktree", "add", "-q", "--detach", os.path.join(self.tmp, "wt")),
+            "branch": lambda: self.git("branch", "fixture"),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name):
+                before = self.state()
+                mutate()
+                self.assertNotEqual(self.state(), before)
+
+    def test_sample_hooks_and_commits_elsewhere_do_not_count(self):
+        self.git("worktree", "add", "-q", "-b", "side", os.path.join(self.tmp, "side"))
+        before = self.state()
+        self.write(os.path.join(self.repo, ".git", "hooks", "pre-push.sample"), "#!/bin/sh\n")
+        self.git("commit", "-q", "--allow-empty", "-m", "meanwhile", cwd=os.path.join(self.tmp, "side"))
+        self.assertEqual(self.state(), before)
+
+    def test_a_linked_worktree_reads_the_main_repository(self):
+        self.git("worktree", "add", "-q", "-b", "side", os.path.join(self.tmp, "side"))
+        self.assertEqual(self.state(os.path.join(self.tmp, "side")), self.state())
+        self.assertIn("repository: " + os.path.realpath(os.path.join(self.repo, ".git")), self.state())
+
+    def test_outside_git_it_prints_nothing(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        self.assertEqual(self.state(plain), "")
 
 
 class Rollback(unittest.TestCase):
