@@ -448,6 +448,19 @@ class Journal(unittest.TestCase):
         self.assertEqual(j["timeline"][0]["result"], "STATUS done")
         self.assertIn("Interfere With Workloads", journal.markdown(j))
 
+    def test_synthesis_escapes_are_gate_escapes(self):
+        # The escapes synthesis recorded are what the unit gate let through.
+        runs = os.path.join(self.dir, "runs")
+        d = os.path.join(runs, "runs", "repo", "run")
+        os.makedirs(d)
+        with open(os.path.join(d, "run-scenarios.json"), "w", encoding="utf-8") as f:
+            json.dump({"escapes": [{"unit": "U2", "what": "own typecheck broke"}, "bare text"]}, f)
+        with mock.patch.dict(os.environ, {"BMAD_RUNS_DIR": runs}):
+            j = journal.build(self.session, "run", "D:/repo", self.store)
+        got = [(it["who"], it["detail"]) for it in j["items"] if it["bucket"] == "gate_escape"]
+        self.assertEqual(got, [("unit U2", "own typecheck broke"), ("unit ?", "bare text")])
+        self.assertIn("Defects the unit gate let through", journal.markdown(j))
+
     def test_missing_reply(self):
         sub = os.path.join(self.dir, "s1", "subagents", "agent-aw1.jsonl")
         lines = open(sub, encoding="utf-8").read().splitlines()[:-1]
@@ -2158,10 +2171,25 @@ class AgentFiles(unittest.TestCase):
         self.assertEqual(sorted(re.search(r"agents=\((bmad[^)]*)\)", ensure).group(1).split()), names)
         guard = load("guard", "guard.py")
         self.assertEqual(sorted(guard.AGENTS), names)
+        guard_sh = open(os.path.join(SCRIPTS, "guard.sh"), encoding="utf-8").read()
+        self.assertEqual(sorted(re.search(r"^agents='([^']*)'", guard_sh, re.M).group(1).split("|")), names)
         models = {n: re.search(r"^model: (\S+)$", open(os.path.join(skill_agents, n + ".md"), encoding="utf-8").read(),
                                 re.M).group(1) for n in names}
         self.assertEqual([n for n, m in models.items() if m == "opus"], ["bmad-batch-planner"])
         self.assertEqual(models["bmad-batch-worker"], "sonnet")
+        self.assertEqual(models["bmad-batch-scenario-writer"], "sonnet")
+
+    def test_the_scenario_writer_sees_only_the_source_prompt(self):
+        # The holdout is independent only if its writer never sees the drafted ACs:
+        # it reads files and writes one, and SKILL.md hands it the prompt file alone.
+        writer = open(os.path.join(SKILL_DIR, "agents", "bmad-batch-scenario-writer.md"), encoding="utf-8").read()
+        self.assertRegex(writer, r"(?m)^tools: Read, Write$")
+        skill = open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8").read()
+        launch = skill[skill.index("**Holdout scenarios come from a second reader.**"):]
+        launch = launch[:launch.index("Then delegate the code mapping")]
+        self.assertIn("Source prompt: <runs>/<slug>-prompt.txt\nHoldout: <runs>/<slug>-holdout.md\n", launch)
+        self.assertIn('intake.py" scenarios-set "<runs>/<slug>-intake.md"', launch)
+        self.assertLess(skill.index("**Holdout scenarios come from a second reader.**"), skill.index("**Fill the intake**"))
 
     def test_no_agent_gets_the_session_connectors(self):
         # The run reads untrusted transcripts, tickets and code: no run agent
@@ -2185,7 +2213,7 @@ def bash_path():
 
 SPEC = """---
 status: done
-baseline_revision: 'abc'
+baseline_revision: '{baseline}'
 ---
 <intent-contract>x</intent-contract>
 
@@ -2194,14 +2222,15 @@ baseline_revision: 'abc'
 ### 2026-11-02 — Review pass
 - findings:
   - `[medium]` `patch` (blind) Error path untested — fixed: test added.
-  - `[low]` `reject` (edge) Cosmetic naming.
+  - `[low]` `reject` (edge) Cosmetic naming — a rename touches 9 files for no visible gain.
   - `[high]` `patch` (intent) Null from the API not checked — fixed.
 {extra}"""
 
 
 def unit_repo(extra="", profile=None):
     """A repository whose branch u1 holds one finished unit: a spec under
-    _bmad-output and one code commit ahead of main."""
+    _bmad-output and one commit ahead of main, with b.txt and a test that names
+    AC-1."""
     root, git = git_repo({"a.txt": "a\n", ".gitignore": ".env\n"})
     if profile:
         os.makedirs(os.path.join(root, ".claude"), exist_ok=True)
@@ -2212,10 +2241,14 @@ def unit_repo(extra="", profile=None):
     subprocess.run(git + ["checkout", "-q", "-b", "u1"], check=True)
     os.makedirs(os.path.join(root, "_bmad-output"))
     spec = os.path.join(root, "_bmad-output", "spec-u1.md").replace("\\", "/")
+    head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     with open(spec, "w", encoding="utf-8", newline="\n") as f:
-        f.write(SPEC.replace("{extra}", extra))
+        f.write(SPEC.replace("{extra}", extra).replace("{baseline}", head))
     with open(os.path.join(root, "b.txt"), "w") as f:
         f.write("b\n")
+    os.makedirs(os.path.join(root, "tests"))
+    with open(os.path.join(root, "tests", "b.test.ts"), "w") as f:
+        f.write("it('AC-1: b is written', () => {})\n")
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "feat: b"], check=True)
     return root, git, spec
@@ -2244,6 +2277,230 @@ class BugGate(unittest.TestCase):
         rc, out = gate("--bug", root, "u1", spec, "main")
         self.assertEqual(rc, 0, out)
         self.assertTrue(out.startswith("READY"), out)
+
+
+class BaselineGate(unittest.TestCase):
+    """baseline_revision is the commit the implementation started from, not
+    any string: a worker that wrote the spec after the code made one up."""
+
+    def set_baseline(self, spec, value):
+        text = open(spec, encoding="utf-8").read()
+        with open(spec, "w", encoding="utf-8", newline="\n") as f:
+            f.write(re.sub(r"baseline_revision: '[^']*'", f"baseline_revision: '{value}'", text))
+
+    def test_a_baseline_that_is_no_commit_fails(self):
+        root, git, spec = unit_repo()
+        self.assertEqual(gate(root, "u1", spec, "main")[0], 0)
+        self.set_baseline(spec, "abc")
+        subprocess.run(git + ["commit", "-q", "-am", "spec"], check=True)
+        rc, out = gate(root, "u1", spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("baseline_revision 'abc' is not a commit in this repository", out)
+
+    def test_a_baseline_off_the_branch_fails(self):
+        root, git, spec = unit_repo()
+        subprocess.run(git + ["checkout", "-q", "-b", "side", "main"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "elsewhere"], check=True)
+        side = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(git + ["checkout", "-q", "u1"], check=True)
+        self.set_baseline(spec, side)
+        subprocess.run(git + ["commit", "-q", "-am", "spec"], check=True)
+        rc, out = gate(root, "u1", spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"baseline_revision {side} is not an ancestor of u1", out)
+
+
+class TriageGate(unittest.TestCase):
+    """Every triage finding has a disposition: a route, a reason for a reject,
+    a ticket or a deferred: entry for a defer, and no loop left open."""
+
+    def reasons(self, log, front=""):
+        mod = load("gate_quality", "gate_quality.py")
+        return mod.triage_reasons(f"---\nstatus: done\n{front}---\n\n## Review Triage Log\n\n{log}\n## Next\n")
+
+    def test_a_complete_log_passes(self):
+        log = ("### 2026-11-02 — Review pass\n- verdicts: 3 findings\n- findings:\n"
+               "  - `[medium]` `[patch]` [edge-case] Null total — fixed: guard added.\n"
+               "  - `[false]` `[reject]` [blind-hunter] Race on save — the lock is held at db.ts:40.\n"
+               "  - `[medium]` `[defer]` [edge-case] Old export drops rows — AB#4512.\n")
+        self.assertEqual(self.reasons(log), [])
+
+    def test_a_row_without_a_route_and_a_bare_reject_fail(self):
+        log = ("### 2026-11-02 — Review pass\n- findings:\n"
+               "  - Error path untested\n"
+               "    - note: seen in two layers\n"  # a note on the row, not a row
+               "  - `[low]` `reject` (edge) Cosmetic naming.\n")
+        out = self.reasons(log)
+        self.assertEqual(len(out), 2, out)
+        self.assertIn("triage row with no disposition 'Error path untested'", out[0])
+        self.assertNotIn("note: seen", out[0])
+        self.assertIn("rejected finding with no reason 'Cosmetic naming.'", out[1])
+
+    def test_a_defer_needs_a_ticket_or_a_deferred_entry(self):
+        log = ("### 2026-11-02 — Review pass\n"
+               "- `[medium]` `defer` [edge-case] Old export drops rows — pre-existing.\n")
+        out = self.reasons(log)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("1 deferred finding(s), 0 in the spec's deferred: list", out[0])
+        front = "deferred:\n  - summary: >-\n      Old export drops rows\n    evidence: |-\n      seen\n"
+        self.assertEqual(self.reasons(log, front), [])
+        self.assertEqual(len(self.reasons(log.replace("pre-existing", "see https://example.com/docs"))), 1)
+        self.assertEqual(self.reasons(log.replace("pre-existing", "https://github.com/o/r/issues/9")), [])
+        # A ticket tracks it; a carried row was recorded by the pass before.
+        log2 = log.replace("— pre-existing.", "— AB#77") + (
+            "### 2026-11-03 — Review pass\n"
+            "- `[medium]` `defer` [edge-case] Old export drops rows — carried: still deferred.\n")
+        self.assertEqual(self.reasons(log2), [])
+
+    def test_a_loopback_in_the_last_pass_is_open(self):
+        first = "### 2026-11-02 — Review pass\n- `[high]` `bad_spec` [intent-alignment] Wrong surface — spec amended.\n"
+        out = self.reasons(first)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("the last review pass left 'Wrong surface", out[0])
+        self.assertIn("(bad_spec)", out[0])
+        second = "### 2026-11-03 — Review pass\n- findings: none\n"
+        self.assertEqual(self.reasons(first + second), [])
+
+    def test_the_gate_prints_them(self):
+        root, git, spec = unit_repo()
+        text = open(spec, encoding="utf-8").read().replace(" — a rename touches 9 files for no visible gain", "")
+        with open(spec, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        subprocess.run(git + ["commit", "-q", "-am", "spec"], check=True)
+        rc, out = gate(root, "u1", spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("rejected finding with no reason", out)
+        self.assertNotIn("quality checks could not run", out)
+
+
+class AcceptanceTestGate(unittest.TestCase):
+    """With an intake, every AC of the unit is named by a test the unit changed."""
+
+    def setUp(self):
+        self.root, self.git, self.spec = unit_repo()
+        self.intake = write_intake()
+        units = "- U1 Invoice total | size M | risk med | depends on: - | touches: api/src/invoice.ts | ACs: AC-1, AC-2"
+        text = open(self.intake, encoding="utf-8").read()
+        text = re.sub(r"(?m)^- U1 Invoice total .*$", units, text)
+        text = text.replace("## Shared interfaces", "- AC-2: Given no lines When GET Then total is 0\n\n"
+                                                    "## Shared interfaces", 1)
+        with open(self.intake, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def check(self, *extra):
+        return gate("--intake", self.intake, "--unit", "1", *extra, self.root, "u1", self.spec, "main")
+
+    def commit(self, path, text):
+        os.makedirs(os.path.dirname(os.path.join(self.root, path)) or self.root, exist_ok=True)
+        with open(os.path.join(self.root, path), "a", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        subprocess.run(self.git + ["add", "-A"], check=True)
+        subprocess.run(self.git + ["commit", "-q", "-m", "more"], check=True)
+
+    def test_an_ac_no_changed_test_names_fails(self):
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no test this unit changed names AC-2", out)
+        self.assertNotIn("AC-1,", out)
+        # AC-12 in a test is not AC-2, and naming an unchanged test file in the spec is not enough.
+        self.commit("tests/c.test.ts", "it('AC-12: other', () => {})\n")
+        self.commit("_bmad-output/spec-u1.md", "\n## Acceptance Tests\n- AC-2: `src/old.test.ts` zero total\n")
+        self.assertEqual(self.check()[0], 1)
+
+    def test_a_spec_line_naming_a_changed_test_maps_the_ac(self):
+        self.commit("api/tests/zero.test.ts", "it('zero total', () => {})\n")
+        self.commit("_bmad-output/spec-u1.md", "\n## Acceptance Tests\n- AC-2: `tests/zero.test.ts` zero total\n")
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+
+    def test_it_applies_only_where_the_data_exists(self):
+        self.assertEqual(gate(self.root, "u1", self.spec, "main")[0], 0)  # no intake: no ACs to map
+        self.assertEqual(gate("--intake", self.intake, "--unit", "7", self.root, "u1", self.spec, "main")[0], 0)
+        gd = subprocess.run(["git", "-C", self.root, "rev-parse", "--absolute-git-dir"],
+                            capture_output=True, text=True).stdout.strip()
+        os.makedirs(os.path.join(gd, "bmad"), exist_ok=True)
+        with open(os.path.join(gd, "bmad", "scripts.env"), "w") as f:
+            f.write("HEAVY='x'\nTESTS='0'\n")  # prepared for a project that runs no tests
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+
+    def test_prepare_worktree_says_so_only_when_tests_run(self):
+        intake = write_intake()
+        wt, toml = PrepareWorktree.pinned(self, with_api=False, extra=("--intake", intake, "--unit", "1"))
+        self.assertIn("## Acceptance Tests", toml)
+        self.assertIn("a `reject` row says why", toml)
+        gd = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True).stdout
+        self.assertNotIn("TESTS=", open(os.path.join(gd.strip(), "bmad", "scripts.env"), encoding="utf-8").read())
+        wt, toml = PrepareWorktree.pinned(self, with_api=False, extra=("--intake", intake, "--unit", "1"),
+                                          profile={"base": "main", "targeted": {"dir": ".", "test": ""}})
+        self.assertNotIn("## Acceptance Tests", toml)
+        gd = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True).stdout
+        self.assertIn("TESTS='0'", open(os.path.join(gd.strip(), "bmad", "scripts.env"), encoding="utf-8").read())
+
+
+class CoverageGate(unittest.TestCase):
+    """A fresh lcov must cover most changed lines; a stale or missing one is no data."""
+
+    name = "src.ts"
+
+    def setUp(self):
+        self.root, self.git, self.spec = unit_repo()
+        with open(os.path.join(self.root, self.name), "w", newline="\n") as f:
+            f.write("".join(f"line{i}\n" for i in range(1, 11)))
+        subprocess.run(self.git + ["add", "-A"], check=True)
+        subprocess.run(self.git + ["commit", "-q", "-m", "feat: src"], check=True)
+        self.when = int(subprocess.run(self.git + ["log", "-1", "--format=%ct"], capture_output=True,
+                                       text=True).stdout)
+
+    def lcov(self, hits, age=0):
+        d = os.path.join(self.root, "coverage")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "lcov.info")
+        with open(path, "w", newline="\n") as f:
+            f.write(f"SF:{self.root}/{self.name}\n" + "".join(f"DA:{n},{h}\n" for n, h in enumerate(hits, 1))
+                    + "end_of_record\n")
+        os.utime(path, (self.when - age, self.when - age))
+        # The folder is the project's own, ignored as usual.
+        with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as f:
+            f.write("coverage/\n")
+
+    def test_low_coverage_of_changed_lines_fails(self):
+        self.lcov([1, 1, 1, 0, 0, 0, 0, 1, 1, 1])
+        rc, out = gate(self.root, "u1", self.spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("changed lines 6/10 covered (60%, under 80%) by coverage/lcov.info: uncovered src.ts: 4, 5, 6, 7", out)
+
+    def test_enough_coverage_passes(self):
+        self.lcov([1, 1, 1, 1, 1, 1, 1, 1, 0, 0])
+        rc, out = gate(self.root, "u1", self.spec, "main")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_stale_lcov_is_ignored(self):
+        self.lcov([0] * 10, age=3600)
+        rc, out = gate(self.root, "u1", self.spec, "main")
+        self.assertEqual(rc, 0, out)
+
+
+class CoverageGateSpacedName(CoverageGate):
+    """git ends a +++ name that holds a space with a tab."""
+    name = "my src.ts"
+
+    def test_low_coverage_of_changed_lines_fails(self):
+        self.lcov([1, 1, 1, 0, 0, 0, 0, 1, 1, 1])
+        rc, out = gate(self.root, "u1", self.spec, "main")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("uncovered my src.ts: 4, 5, 6, 7", out)
+
+
+class GateQualityFailure(unittest.TestCase):
+    def test_a_check_that_cannot_run_fails_the_unit(self):
+        root, _, spec = unit_repo()
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "gate_quality.py"), root, "u1", "no-such-rev", spec],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        rc, out = gate(root, "u1", spec, "no-such-rev")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("quality checks could not run (rc 3): gate_quality.py failed", out)
 
 
 class AppGate(unittest.TestCase):
@@ -3611,11 +3868,19 @@ class Intake(unittest.TestCase):
         return os.path.join(self.runs, f"{slug}-intake.md")
 
     def fill(self, path, **over):
+        """Fills the sections as the orchestrator would; the scenarios come
+        from the writer's holdout file through scenarios-set."""
         text = open(path, encoding="utf-8").read()
-        for name, value in {**FILLED_INTAKE, **over}.items():
+        values = {**FILLED_INTAKE, **over}
+        holdout = values.pop("Verification scenarios")
+        for name, value in values.items():
             text = self.intake_mod.replace_body(text, name, value)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
+        with open(self.intake_mod.holdout_file(path), "w", encoding="utf-8") as f:
+            f.write(holdout + "\n")
+        r = self.run_intake("scenarios-set", path)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def ready(self):
         path = self.new()
@@ -3785,6 +4050,39 @@ class Intake(unittest.TestCase):
         self.assertEqual(waves.unit_minutes(units[0], waves.calibration(rows=[])), 160)
         self.assertTrue(any("XL" in s for s in waves.too_big(units)))
 
+    def test_scenarios_come_only_from_the_scenario_writer(self):
+        path = self.new()
+        self.assertEqual(self.run_intake("scenarios", path).stdout.strip(), "none")  # the template has none
+        self.fill(path)
+        self.assertRegex(open(os.path.join(self.runs, "demo.md"), encoding="utf-8").read(), r"INTAKE scenarios 1 \d{4}-")
+        self.assertIn("HOLDOUT-SECRET-SCENARIO", self.run_intake("scenarios", path).stdout)
+        holdout = self.intake_mod.holdout_file(path)
+        self.assertEqual(holdout, os.path.join(os.path.abspath(self.runs), "demo-holdout.md"))
+        # A scenario the orchestrator writes or edits by hand is caught.
+        text = open(path, encoding="utf-8").read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.intake_mod.replace_body(text, "Verification scenarios", "- SC-1: Given my reading Then it passes"))
+        r = self.run_intake("check", path)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("MISSING: Verification scenarios differ from the scenario writer's demo-holdout.md", r.stdout)
+        self.assertEqual(self.run_intake("freeze", path).returncode, 2)
+        # No writer output at all, or output with no scenario.
+        os.remove(holdout)
+        self.assertIn("no holdout scenarios from the scenario writer (demo-holdout.md)", self.run_intake("check", path).stdout)
+        self.assertEqual(self.run_intake("scenarios-set", path).returncode, 1)
+        with open(holdout, "w", encoding="utf-8") as f:
+            f.write("I could not find any behaviour.\n")
+        self.assertIn("demo-holdout.md has no SC-<n> line", self.run_intake("check", path).stdout)
+        self.assertEqual(self.run_intake("scenarios-set", path).returncode, 1)
+        # The writer's file again: READY, frozen, and closed to scenarios-set.
+        with open(holdout, "w", encoding="utf-8") as f:
+            f.write("- SC-1: Given a visit When the page loads Then the count shows\n  ambiguous: per day\n")
+        self.assertEqual(self.run_intake("scenarios-set", path).stdout.strip(), "SCENARIOS 1")
+        self.assertEqual(self.run_intake("check", path).stdout.strip(), "READY")
+        self.assertEqual(self.run_intake("freeze", path).returncode, 0)
+        self.assertEqual(self.run_intake("scenarios-set", path).returncode, 1)
+        self.assertEqual(self.run_intake("verify", path).stdout.strip(), "FROZEN ok")
+
     def test_unit_prints_the_worker_view_without_scenarios_or_prompt(self):
         path = self.ready()
         r = self.run_intake("unit", path, "U2")
@@ -3937,7 +4235,7 @@ class IntakeMetrics(unittest.TestCase):
             self.assertIsNone(r[k], k)
         # A spec without tagged rows has no rate.
         with open(self.spec, "w", encoding="utf-8") as fh:
-            fh.write(SPEC.format(extra=""))
+            fh.write(SPEC.format(extra="", baseline="abc"))
         r = self.row()
         self.assertIsNone(r["intent_auditor_reject_rate"])
         self.assertIsNone(r["layer_findings"])
@@ -4017,10 +4315,13 @@ INTAKE_PY = os.path.join(SCRIPTS, "intake.py")
 
 
 def write_intake(d=None):
+    """INTAKE_MD with the scenario writer's holdout file beside it."""
     d = d or tempfile.mkdtemp().replace("\\", "/")
     path = d + "/demo-intake.md"
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(INTAKE_MD)
+    with open(d + "/demo-holdout.md", "w", encoding="utf-8", newline="\n") as f:
+        f.write(load("intake_fixture", "intake.py").body(INTAKE_MD, "Verification scenarios") + "\n")
     return path
 
 
@@ -4113,7 +4414,8 @@ class IntakeReview(unittest.TestCase):
                      "Planner: <planner>", "When your `Planner:` line\n   says `sonnet`, also pass `model: sonnet`",
                      "STATUS: blocked-interface", 'intake.py" unit "<intake>" <n>',
                      'intake.py" iface add "<iface>"', 'intake.py" iface show "<iface>"',
-                     '--intake "<intake>" --unit <n> --iface "<iface>"', "--reply-interfaces"):
+                     '--intake "<intake>" --unit <n> --iface "<iface>"', "--reply-interfaces",
+                     'check-unit.sh" [--bug] [--intake "<intake>" --unit <n>] "<wt>"'):
             self.assertIn(line, worker)
         synth = open(os.path.join(SKILL_DIR, "references", "synthesis.md"), encoding="utf-8").read()
         for line in ('intake.py" scenarios "<intake>"', "<runs>/scenarios/", "<runs>/<slug>-scenarios.json",
@@ -4255,10 +4557,14 @@ class IntakeEndToEnd(unittest.TestCase):
         self.assertEqual(self.run_py("intake.py", "check", intake)[0], 2)
         text = open(intake, encoding="utf-8").read()
         for name in mod.HEADINGS[1:-1]:
-            if name != "Mode decision":
+            if name not in ("Mode decision", "Verification scenarios"):
                 text = mod.replace_body(text, name, mod.body(INTAKE_MD, name))
         with open(intake, "w", encoding="utf-8") as f:
             f.write(text)
+        self.assertEqual(self.run_py("intake.py", "check", intake)[0], 2)  # no holdout scenarios yet
+        with open(runs + "/demo-holdout.md", "w", encoding="utf-8") as f:  # what the scenario writer writes
+            f.write(mod.body(INTAKE_MD, "Verification scenarios") + "\n")
+        self.assertEqual(self.run_py("intake.py", "scenarios-set", intake), (0, "SCENARIOS 1\n"))
         self.assertEqual(self.run_py("intake.py", "check", intake), (0, "READY\n"))
         plan = runs + "/demo-plan.json"
         self.assertEqual(self.run_py("intake.py", "to-plan", intake, plan)[0], 0)

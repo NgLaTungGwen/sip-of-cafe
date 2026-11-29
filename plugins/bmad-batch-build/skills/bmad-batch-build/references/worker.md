@@ -208,13 +208,15 @@ Work only inside <wt>. Never read, edit or run anything elsewhere in <root> (the
 3. When the workflow halts, and only once every implementation subagent you
    launched has returned, check your own unit with the orchestrator's gate,
    in one Bash call:
-   bash "<skill>/scripts/check-unit.sh" [--bug] "<wt>" "<branch>" "<the spec>" <start>
-   (`--bug` when the intent starts with `Kind: bug`). If it prints `NOT
-   READY` because the review pass is missing, run the review now: read and
+   bash "<skill>/scripts/check-unit.sh" [--bug] [--intake "<intake>" --unit <n>] "<wt>" "<branch>" "<the spec>" <start>
+   (`--bug` when the intent starts with `Kind: bug`; `--intake` and `--unit`
+   when your prompt has an `Intake:` line). If it prints `NOT READY`
+   because the review pass is missing, run the review now: read and
    follow `step-04-review.md`, which sits beside workflow.md, then check
    again. For any other reason you can fix (an uncommitted change, a missing
-   reproduction line), fix it and check again. Check again at most twice in
-   all, a missing review pass included (a failing test is fixed until it
+   reproduction line, a triage row, an AC with no test), fix it as "Fixing a
+   failed unit in place" below says and check again. Check again at most
+   twice in all, a missing review pass included (a failing test is fixed until it
    passes); if it still prints `NOT READY`, reply with its reasons in BLOCKED. Then reply with exactly
    these lines and nothing else:
    SPEC: <absolute path of the spec or result file the workflow wrote>
@@ -266,9 +268,17 @@ unit that needs the user's decision on the interface (SKILL.md section 6).
 
 The script prints `READY <commits>` or `NOT READY: <reasons>` for each unit.
 It checks the spec status (`done`, `built` or `in-review`), and the workflow's
-own traces in the spec: `baseline_revision`, `<intent-contract>` and at least
-one `### <date> — Review pass` entry under `## Review Triage Log`. It also
-checks for a clean tree, the right branch, and at least one commit ahead of
+own traces in the spec: `baseline_revision` (a commit that is an ancestor of
+the branch), `<intent-contract>` and at least one `### <date> — Review pass`
+entry under `## Review Triage Log`. Then `scripts/gate_quality.py` checks the
+quality of the work, each check only where its data exists: every triage
+finding has a disposition (a route; a `reject` with its reason; a `defer`
+with a ticket or a `deferred:` entry; no `intent_gap` or `bad_spec` left in
+the last pass); with `--intake` and `--unit`, every AC of the unit is named by
+a test the unit added or changed (skipped when the worktree was prepared for
+a project that runs no tests); and when an lcov file newer than the unit's
+last code commit exists, at least 80% of the changed lines it records ran.
+It also checks for a clean tree, the right branch, and at least one commit ahead of
 `origin/<base>` (or of the base passed as a fourth argument). With `--bug`
 it requires the spec's `## Reproduction` to hold a `RED:` and a `GREEN:`
 line: the bug reproduced before the fix and gone after it. When the project
@@ -282,7 +292,7 @@ merge.
 | Result | Meaning |
 |---|---|
 | `READY` | Ready to merge. |
-| `NOT READY` | Record the unit, the reasons and the spec path. A missing workflow trace means the worker skipped plan or review: its code is unreviewed. A missing reproduction or app check means its code is unverified. SKILL.md section 6 decides what happens next. |
+| `NOT READY` | Record the unit, the reasons and the spec path. A missing workflow trace or triage disposition means the worker skipped plan or review: its code is unreviewed. A missing reproduction, app check, acceptance test or coverage means its code is unverified. SKILL.md section 6 decides what happens next. |
 
 ## Lane mode
 
@@ -360,6 +370,22 @@ Fix steps, by reason:
 - a dirty tree: commit or discard the change, whichever the spec wants;
 - a status that isn't done, or no `<intent-contract>` or `baseline_revision`:
   continue the workflow from the step where the unit stopped, from its spec;
-  launch the planner (step 1) only when there is no spec at all.
+  launch the planner (step 1) only when there is no spec at all;
+- a `baseline_revision` that is no commit, or not an ancestor of the branch:
+  set it to the commit the implementation started from (`<start>`, or the
+  parent of the unit's first code commit) and commit the spec;
+- a triage row with no disposition, a reject with no reason, or a defer not
+  tracked: give the row its route, write the reason after the dash, or add
+  the finding to the spec's `deferred:` list as `step-04-review.md` says (or
+  name its ticket); commit the spec. Never drop a row;
+- the last review pass left an `intent_gap` or `bad_spec` open: finish that
+  loop as `step-04-review.md` says (a `bad_spec` re-derives the code, then the
+  review runs again; an `intent_gap` is a blocker to report);
+- an AC that no changed test names: add a test that checks it, through the
+  implementation subagent, and list it under `## Acceptance Tests` in the spec
+  (`- AC-<n>: <test file> <test name>`);
+- changed lines under 80% covered: add tests that run the uncovered lines it
+  lists, through the implementation subagent, then run the coverage again so
+  the lcov is newer than the code.
 
 Source changes go through the implementation subagent, as in every fix round.

@@ -120,6 +120,17 @@ the PAT comes from, never the PAT itself.
 
 ### Recent changes
 
+- **0.22.2:** the unit gate checks quality, not just traces
+  (`gate_quality.py`). baseline_revision must be a real commit on the
+  branch. Every review finding needs a disposition: a reject gives its
+  reason, a defer has a ticket or a `deferred:` entry. Every AC of the unit
+  must be named by a test the unit changed (skipped in projects without
+  tests). A fresh lcov must cover at least 80% of the changed lines. Holdout
+  scenarios now come from a separate Sonnet scenario writer
+  (`bmad-batch-scenario-writer`) that sees only the prompt, before any AC is
+  drafted; the intake isn't ready until its scenarios match that writer's
+  file, and workers still never see them. Synthesis escapes show in the
+  journal as gate escapes.
 - **0.22.1:** portable by default. The Postgres server, container, database
   prefix and suffix, grants and branch naming are profile keys
   (`database.*`, `branch_pattern`, `profile.py branch`); projects without a
@@ -427,6 +438,11 @@ from running the code, not on an agent saying it is done:
   on the worktree's own port, runs the script and stops the app. The gate
   rejects a unit whose check failed, never ran, or ran before a later code
   change.
+- **The holdout scenarios are an independent reading.** A separate Sonnet
+  agent writes them from your prompt alone, before any acceptance criterion
+  is drafted, so one misreading of the prompt can't land in both. The intake
+  isn't ready until its scenarios match that agent's file, and workers never
+  see them. Synthesis runs them on the merged result.
 - **What synthesis changes is reviewed too.** Conflict resolutions and
   `fix(merge)` commits get a fresh reviewer, which sees only that diff
   (`synthesis-diff.sh`) and the agreed interfaces. That review runs at most
@@ -755,6 +771,7 @@ states one, and `<type>/<slug>` otherwise.
 |---|---|
 | Split and orchestration | your session's model |
 | Code mapping during the split | Sonnet (`Explore`) |
+| Holdout scenarios, from the prompt alone | Sonnet (`bmad-batch-scenario-writer`) |
 | Worktree setup, install, build | scripts, no model |
 | Worker: spec, verification, review triage | Opus (`bmad-batch-worker`) |
 | Review layers | the worker's model, as bmad-build-auto requires |
@@ -842,8 +859,11 @@ Any other command goes through your normal permission rules.
 ### What each run records
 
 - **Gate:** `check-unit.sh` rejects a unit whose spec shows the workflow
-  didn't run: no baseline revision, no intent contract, or no review pass.
-  You then choose to re-dispatch it, merge it marked unreviewed, or leave it
+  didn't run: no baseline revision (or one that is no commit on the branch),
+  no intent contract, or no review pass. `gate_quality.py` then checks the
+  work itself where the data exists: every triage finding has a disposition,
+  every AC of the unit is named by a test the unit changed, and a fresh lcov
+  covers at least 80% of the changed lines. You then choose to re-dispatch it, merge it marked unreviewed, or leave it
   out.
 - **Preflight:** before anything is created, `check-test-env.sh` runs one
   trivial test through the queue. A broken test setup stops the run in

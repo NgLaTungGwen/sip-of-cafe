@@ -11,6 +11,7 @@ usage: python intake.py new <runs> <slug> --prompt-file <f>
        python intake.py verify <intake>
        python intake.py unit <intake> <id>
        python intake.py scenarios <intake>
+       python intake.py scenarios-set <intake>
        python intake.py iface add <file> --unit <id> --iface "<symbol>" --change "<old> -> <new>" --reason "<r>"
        python intake.py iface show <file>
 
@@ -33,10 +34,18 @@ Architecture (C4) needs at least one ```mermaid block that starts with a C4
 diagram type (C4Context, C4Container, C4Component, C4Dynamic, C4Deployment):
 plan-review.py draws it on the approval page.
 
+Verification scenarios are the holdout, and the orchestrator never writes
+them: the scenario writer agent writes <runs>/<slug>-holdout.md from the
+source prompt alone, before any AC is drafted, and scenarios-set copies its
+`- SC-<n>: ...` entries into the section. check is NOT READY until that file
+exists, holds at least one scenario and matches the section entry for entry,
+so a section written or edited by hand is caught before freeze.
+
 Exit codes: check 0 READY / 2 NOT READY (freeze and to-plan refuse a NOT READY
 intake with 2 as well); verify 0 FROZEN ok / 1 FROZEN changed / 3 NOT FROZEN;
 anything refused (an existing intake for new, a second freeze, amend before
-freeze, defaults or set-mode after it, an unknown unit) exits 1.
+freeze, defaults, set-mode or scenarios-set after it, an unknown unit, a
+holdout file with no scenario) exits 1.
 
 freeze hashes the text above `## Changes after approval` (newlines read as
 \\n) into <intake>.sha256 and makes the intake read-only; from then on only
@@ -49,7 +58,8 @@ parallel workers can add entries at once.
 
 Writes INTAKE markers into the run file, which metrics read:
 `INTAKE start <ISO>` (new), `INTAKE questions <n> <ISO>` (asked),
-`INTAKE approved <ISO>` (freeze); defaults also writes the
+`INTAKE scenarios <n> <ISO>` (scenarios-set), `INTAKE approved <ISO>`
+(freeze); defaults also writes the
 `TIMEOUT: <header>: took <option>` line there.
 """
 import argparse
@@ -103,7 +113,7 @@ TEMPLATE = """# Intake: {slug}
 <filled by intake.py set-mode from plan-waves' Mode line>
 
 ## Verification scenarios
-- SC-1: Given <...> When <...> Then <...>
+- SC-1: <copied by intake.py scenarios-set from the scenario writer's holdout file; never written by hand>
 
 ## Assumptions and defaults applied
 - <assumption>
@@ -154,6 +164,11 @@ def slug_of(intake):
 
 def hash_file(intake):
     return intake + ".sha256"
+
+
+def holdout_file(intake):
+    """Where the scenario writer puts the run's holdout scenarios."""
+    return os.path.join(os.path.dirname(os.path.abspath(intake)), slug_of(intake) + "-holdout.md")
 
 
 def frozen(intake):
@@ -286,7 +301,28 @@ def units(text):
     return out
 
 
-def missing(text):
+def scenario_entries(block):
+    """The real `- SC-<n>: ...` entries of a block, each with its continuation lines."""
+    return ["\n".join(e) for e in items_of(block)
+            if re.match(r"- SC-\d+\s*:", e[0]) and not empty(e[0].split(":", 1)[1])]
+
+
+def holdout_gaps(text, intake):
+    path = holdout_file(intake)
+    name = os.path.basename(path)
+    if not os.path.exists(path):
+        return [f"no holdout scenarios from the scenario writer ({name}): launch it on the source prompt, "
+                f"then run intake.py scenarios-set"]
+    held = scenario_entries(read(path))
+    if not held:
+        return [f"the scenario writer's {name} has no SC-<n> line: launch the scenario writer again"]
+    if scenario_entries(body(text, "Verification scenarios")) != held:
+        return [f"Verification scenarios differ from the scenario writer's {name}: run intake.py scenarios-set "
+                f"and never write them by hand"]
+    return []
+
+
+def missing(text, intake):
     """One line per gap that keeps the intake from READY."""
     gaps = []
     if empty(body(text, "Goal")):
@@ -337,7 +373,7 @@ def missing(text):
             gaps.append(f"shared interface {name} has no owner unit")
         elif norm_unit(m.group(1)) not in ids:
             gaps.append(f"shared interface {name} names owner {norm_unit(m.group(1))}, which is not a unit")
-    return gaps
+    return gaps + holdout_gaps(text, intake)
 
 
 # ---------------------------------------------------------------- commands
@@ -356,8 +392,8 @@ def cmd_new(a):
     return 0
 
 
-def report_check(text):
-    gaps = missing(text)
+def report_check(text, intake):
+    gaps = missing(text, intake)
     if not gaps:
         print("READY")
         return 0
@@ -368,7 +404,7 @@ def report_check(text):
 
 
 def cmd_check(a):
-    return report_check(read(a.intake))
+    return report_check(read(a.intake), a.intake)
 
 
 def cmd_asked(a):
@@ -413,8 +449,8 @@ def cmd_set_mode(a):
 
 def cmd_to_plan(a):
     text = read(a.intake)
-    if missing(text):
-        return report_check(text)
+    if missing(text, a.intake):
+        return report_check(text, a.intake)
     old = {}
     if os.path.exists(a.plan):
         with open(a.plan, encoding="utf-8") as fh:
@@ -452,8 +488,8 @@ def cmd_freeze(a):
         print("already frozen: a second freeze is refused; use intake.py amend", file=sys.stderr)
         return 1
     text = read(a.intake)
-    if missing(text):
-        return report_check(text)
+    if missing(text, a.intake):
+        return report_check(text, a.intake)
     digest = frozen_hash(text)
     if digest is None:
         print(f"no '{CHANGES}' heading: cannot freeze", file=sys.stderr)
@@ -524,9 +560,22 @@ def cmd_unit(a):
 
 
 def cmd_scenarios(a):
-    got = ["\n".join(e) for e in items_of(body(read(a.intake), "Verification scenarios"))
-           if re.match(r"- SC-\d+\s*:", e[0]) and not empty(e[0].split(":", 1)[1])]
+    got = scenario_entries(body(read(a.intake), "Verification scenarios"))
     print("\n".join(got) if got else "none")
+    return 0
+
+
+def cmd_scenarios_set(a):
+    if refuse_frozen(a.intake, "scenarios-set"):
+        return 1
+    path = holdout_file(a.intake)
+    got = scenario_entries(read(path)) if os.path.exists(path) else []
+    if not got:
+        print(f"no SC-<n> line in {path}: launch the scenario writer, which writes it", file=sys.stderr)
+        return 1
+    write(a.intake, replace_body(read(a.intake), "Verification scenarios", "\n".join(got)))
+    append_line(run_file(a.intake), f"INTAKE scenarios {len(got)} {now()}")
+    print(f"SCENARIOS {len(got)}")
     return 0
 
 
@@ -599,7 +648,7 @@ def parser():
     s.add_argument("--prompt-file", required=True)
     s.set_defaults(fn=cmd_new)
     for name, fn in (("check", cmd_check), ("freeze", cmd_freeze), ("verify", cmd_verify),
-                     ("scenarios", cmd_scenarios)):
+                     ("scenarios", cmd_scenarios), ("scenarios-set", cmd_scenarios_set)):
         s = sub.add_parser(name)
         s.add_argument("intake")
         s.set_defaults(fn=fn)

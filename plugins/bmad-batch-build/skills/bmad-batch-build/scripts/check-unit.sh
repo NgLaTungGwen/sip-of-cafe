@@ -10,10 +10,18 @@
 # Prints `READY <commits>` or `NOT READY: <reason>; <reason>` on one line and
 # exits 0 or 1. Besides the tree and branch checks it rejects a spec that shows
 # the bmad-build-auto workflow did not run: no baseline_revision (step 3 sets it
-# before any change), no <intent-contract> (step 2 writes it), or no
+# before any change; it must be a commit that is an ancestor of <branch>, not
+# any string), no <intent-contract> (step 2 writes it), or no
 # "### <date> — Review pass" entry (step 4 appends one on every pass, even with
 # zero findings; the template's HTML comment alone does not count). A worker
 # that coded first and wrote the spec afterwards produces exactly that shape.
+#
+# Then gate_quality.py checks the quality of what the unit did, where the data
+# exists: every triage finding has a disposition, every AC of the unit (with
+# --intake and --unit) is named by a test the unit changed, unless the worktree
+# was prepared for a project that runs no tests (TESTS='0' in its scripts.env),
+# and the changed lines are covered when a fresh lcov file exists. Its
+# docstring has the rules.
 #
 # --bug (a unit whose intent says `Kind: bug`): the spec's `## Reproduction`
 # must hold a `RED:` line (the reproduction failing before the fix) and a
@@ -49,6 +57,7 @@ set -- "${args[@]}"
 wt=$1 branch=$2 spec=$3
 . "$(dirname "${BASH_SOURCE[0]}")/lib-profile.sh"
 base=${4:-$(base_ref "$wt")}
+gitdir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)
 reasons=()
 
 if [ ! -f "$spec" ]; then
@@ -63,6 +72,10 @@ else
   baseline=$(printf '%s\n' "$front" | sed -nE "s/^baseline_revision: *'?([^']*)'?.*/\1/p")
   if [ -z "$baseline" ] || [ "$baseline" = NO_VCS ]; then
     reasons+=("no baseline_revision: implementation did not start from the workflow")
+  elif ! git -C "$wt" cat-file -e "$baseline^{commit}" 2>/dev/null; then
+    reasons+=("baseline_revision '$baseline' is not a commit in this repository: set it to the HEAD the implementation started from (git rev-parse HEAD before the first change)")
+  elif ! git -C "$wt" merge-base --is-ancestor "$baseline" "$branch" 2>/dev/null; then
+    reasons+=("baseline_revision $baseline is not an ancestor of $branch: set it to the HEAD the implementation started from on this branch")
   fi
   grep -q '<intent-contract>' "$spec" || reasons+=("no <intent-contract>: plan step skipped")
   passes=$(awk '/^## Review Triage Log/ {f=1; next} f && /^## / {exit} f && /^### .*Review pass/' "$spec" | wc -l)
@@ -72,11 +85,26 @@ else
     printf '%s\n' "$repro" | grep -qE '^[-* ]*RED:' || reasons+=("bug unit with no RED: line under ## Reproduction")
     printf '%s\n' "$repro" | grep -qE '^[-* ]*GREEN:' || reasons+=("bug unit with no GREEN: line under ## Reproduction")
   fi
+  quality=("$wt" "$branch" "$base" "$spec")
+  [ -n "$intake" ] && [ -f "$intake" ] && [ -n "$unit" ] && quality+=(--intake "$intake" --unit "$unit")
+  grep -qx "TESTS='0'" "$gitdir/bmad/scripts.env" 2>/dev/null && quality+=(--no-tests)
+  if [ -z "$PROFILE_PY" ]; then
+    reasons+=("no Python 3 to run gate_quality.py: install Python 3")
+  else
+    # pipefail (above): rc is gate_quality.py's own exit code.
+    out=$("$PROFILE_PY" "$(dirname "${BASH_SOURCE[0]}")/gate_quality.py" "${quality[@]}" 2>&1 | tr -d '\r')
+    rc=$?
+    if [ "$rc" = 1 ]; then
+      while IFS= read -r line; do [ -n "$line" ] && reasons+=("$line"); done <<< "$out"
+    elif [ "$rc" != 0 ]; then
+      reasons+=("quality checks could not run (rc $rc): $(printf '%s\n' "$out" | tail -1)")
+    fi
+  fi
 fi
 
 if profile_get "$wt" app.start > /dev/null; then
   name="app-$(basename "$spec" .md)"
-  dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/bmad"
+  dir="$gitdir/bmad"
   if [ ! -f "$dir/$name.rc" ]; then
     reasons+=("no app check ($name)")
   elif [ "$(cat "$dir/$name.rc")" != 0 ]; then

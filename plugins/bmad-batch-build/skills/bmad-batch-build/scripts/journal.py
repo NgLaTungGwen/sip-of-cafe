@@ -18,7 +18,9 @@ Sources, all read by script so nothing depends on an agent remembering:
   SKILL ISSUES line, and synthesis' REPAIRS, VERIFY and NOTES;
 - units dispatched more than once, agents resumed, turn budgets hit;
 - the run file's own notes (SKILL ISSUE, NOT READY, TICKETS pending, resumes,
-  stuck units).
+  stuck units);
+- synthesis's escapes (<slug>-scenarios.json): defects in a unit's own files
+  that its gate passed, the gate's own quality measure.
 The journal only sorts and counts; deciding whose fault an item is belongs to
 the enhancer (references/enhancer.md).
 """
@@ -39,6 +41,7 @@ ERR = re.compile(r"(\w*Error\b|\bERR!|\bFAIL\b|\bfailed\b|error TS\d+|No such fi
 # Display order: what most needs the user's eye first.
 BUCKETS = [
     ("gate_failed", "Units blocked or failed the gate"),
+    ("gate_escape", "Defects the unit gate let through (synthesis escapes)"),
     ("missing_reply", "Agent ended without its reply"),
     ("budget", "Turn budget hit"),
     ("skill_issue", "Skill issues reported by agents"),
@@ -373,6 +376,16 @@ def build(session, slug=None, root=None, store=None, span=None, keep=None):
                                    (r"[^.]*\b(stuck|left out|abandoned|cancelled)\b[^.]*", "stuck")):
                     for hit in re.finditer(pat, s):
                         add("run_note", f"run file ({label})", hit.group(0).strip()[:240])
+        sc_path, escapes = run_dir.find(root, slug, "-scenarios.json"), None
+        try:
+            if sc_path:
+                with open(sc_path, encoding="utf-8") as fh:
+                    escapes = json.load(fh).get("escapes")
+        except (OSError, ValueError, AttributeError):
+            escapes = None
+        for e in escapes if isinstance(escapes, list) else []:
+            e = e if isinstance(e, dict) else {"what": e}
+            add("gate_escape", f"unit {e.get('unit') or '?'}", str(e.get("what") or "?")[:240])
 
     order = {b: i for i, (b, _) in enumerate(BUCKETS)}
     out = sorted(items.values(), key=lambda it: (order.get(it["bucket"], 99), -it["count"]))

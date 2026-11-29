@@ -79,3 +79,73 @@ showed the problem.
   notes and sizes written by hand.
 - **Keep reviews after the PR small.** In review-workspace-pr-size four
   rounds of per-PR reviews cost $100 of the run's $318.
+
+## Gate and scenarios
+
+**The gate checks quality, not only presence.** `check-unit.sh` used to pass a
+spec with any `baseline_revision`, any `<intent-contract>` and any non-empty
+`## Review Triage Log`. Those prove the workflow touched the spec, not that the
+work is good. `scripts/gate_quality.py` adds the checks a script can make
+reliably, each one only where its data exists, so older runs, projects
+without tests and projects without coverage are not failed for data they
+never had:
+
+- **baseline_revision is a real start point.** It must be a commit and an
+  ancestor of the branch. A made-up value was the cheapest way to pass the
+  trace check after coding first.
+- **Every triage finding has a disposition.** A row with no route was never
+  decided. A reject needs its reason, so a reviewer can check the refutation.
+  A defer must be tracked: by the spec's `deferred:` list, which
+  bmad-build-auto step 04 already writes for each one, or by a ticket. Workers
+  can't create tickets, so the list counts as tracking; the orchestrator
+  turns budget-deferred findings into a remainder unit. An `intent_gap` or
+  `bad_spec` in the last pass means the code or the intent changed after the
+  last review.
+- **Every AC maps to a changed test.** The intake gives each unit its ACs.
+  The gate accepts a spec line that names the AC and a test file the unit
+  changed (`## Acceptance Tests`), or the AC id in an added test line. It
+  doesn't run the test: the worker's affected tests and synthesis's full suite
+  do. It only stops a unit whose ACs no test claims. A worktree prepared for a
+  project that runs no tests (`TESTS='0'` in scripts.env, from
+  prepare-worktree.sh's existing no-tests rule) skips it. A straggler
+  remainder unit is not in the intake and has no ACs of its own.
+- **Changed-line coverage only from a fresh lcov.** The run doesn't produce
+  coverage itself, so the check can't be required. An lcov older than the
+  unit's last code commit describes other code, so it is ignored rather than
+  trusted. The 80% floor is SonarQube's default quality gate for new code. It
+  is a ratio, not every line, so a defensive branch nobody can reach doesn't
+  send a unit back on its own.
+- **A check that can't run fails the unit.** gate_quality.py exits 3 on an
+  error. Exit 1 means "reasons found", so a crash must not read as a pass or
+  as reasons.
+
+**Escapes measure the gate.** Synthesis already records an escape for each
+defect in a unit's own files that the unit's own checks should have caught,
+and cost-report.py keeps their number (`escape_count`). Each escape is a
+unit the gate passed when it shouldn't have, so the journal lists each one
+as a `gate_escape` problem. The enhancer reads the journal and the recurring
+problems, and the answer to a recurring escape is a gate check, not a looser
+rule.
+
+**Holdout scenarios come from a second reader.** The orchestrator wrote the
+ACs and the scenarios in one pass, so a misreading of the prompt landed in
+both and the holdout passed on it. Now `bmad-batch-scenario-writer` writes
+them from the source prompt alone:
+
+- **Timing, not trust, keeps it independent.** It is launched in the same
+  message as the Explore call, before any AC exists. It has only Read and
+  Write, and its prompt names only the prompt file and its output.
+- **Sonnet is enough.** Scenarios restate what the user asked for, in
+  Given/When/Then. That is reading, not design, and Sonnet already does the
+  code map at the same stage.
+- **The intake can't drift from it.** `intake.py check` compares the
+  Verification scenarios with the writer's `<slug>-holdout.md`, entry for
+  entry, and is NOT READY when they differ. So a section written or edited
+  by hand is caught before freeze. `scenarios-set` is refused after freeze,
+  so the sha256 freeze covers the scenarios as before.
+- **The user's own words can update it.** When the question round or the
+  plan page changes the scope, the writer runs again with the user's answers
+  verbatim, but never with the ACs or the units.
+- **Workers still never see the scenarios.** They read `intake.py unit`,
+  which leaves them out, and the holdout file lives in the run folder, which
+  no worker prompt names.

@@ -35,7 +35,7 @@ deny() {
 }
 why="no Python 3 could run the guard (tried python3, python, py), so it cannot check this call; install Python 3.9 or later"
 
-agents='bmad-batch-worker|bmad-batch-planner|bmad-batch-synthesis|haiku-implementer|bmad-batch-enhancer'
+agents='bmad-batch-worker|bmad-batch-planner|bmad-batch-synthesis|haiku-implementer|bmad-batch-enhancer|bmad-batch-scenario-writer'
 re_agent="\"agent_type\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9_.-]+:)?($agents)\""
 [[ $input =~ $re_agent ]] && deny "$why"
 

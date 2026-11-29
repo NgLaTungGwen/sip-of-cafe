@@ -66,12 +66,12 @@ at least that often.
 | `wait_min_gate`, `wait_min_after_gate` | `min_ask` + `min_typed` split the same way, minutes (each rounded on its own). Null without an intake |
 | `layer_findings` | Triage rows per review layer tag over the run's unit specs: `{layer: {total, rejected}}`, layers `blind-hunter`, `edge-case`, `verification-gap`, `intent-alignment`. Only tagged rows count (`[intent-alignment]`, with or without backticks); rejected means the action was `reject`, `dismissed` or `false`, not `defer`. Null when no spec had a tagged row |
 | `intent_auditor_reject_rate` | Share of `[intent-alignment]` findings that were rejected, 0-1; null with no such finding |
-| `scenario_pass_rate`, `assert_edits`, `escape_count` | From `<slug>-scenarios.json` (synthesis's holdout scenarios): `pass_rate`, `assert_edits`, and the number of `escapes`. Null without that file |
+| `scenario_pass_rate`, `assert_edits`, `escape_count` | From `<slug>-scenarios.json` (synthesis's holdout scenarios): `pass_rate`, `assert_edits`, and the number of `escapes`. Null without that file. `escape_count` is the unit gate's quality measure: each escape is a defect in a unit's own files that its gate passed, and the journal lists each one as a `gate_escape` problem for the enhancer |
 | `max_turns`, `turn_budget_hit` | Most turns per role; roles that hit their turn budget |
 | `by_role` | Per role: `agents`, `turns`, `ktok_ctx_per_turn`, `read`, `grep_glob`, `bash_other` |
 | `system_map` | `ok`, `stale`, `none` or null: the system-map check for the split |
 | `hardware` | `os`, `cpus`, `ram_gb` |
-| `journal_counts` | Problems per kind: `tool_error`, `skill_issue`, `gate_failed`, `missing_reply`, `resume`, `synthesis`, ... |
+| `journal_counts` | Problems per kind: `tool_error`, `skill_issue`, `gate_failed`, `gate_escape`, `missing_reply`, `resume`, `synthesis`, ... |
 | `skill_issue_count` | Problems the agents reported about the skill |
 | `pr_opened` | Whether synthesis opened a PR |
 | `skill_issues`, `journal_items` | Text, only when the bundle `includes_text` (always on the maintainer's own rows), with paths, branches and project names replaced |

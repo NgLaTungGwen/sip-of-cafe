@@ -20,10 +20,9 @@ severity is; both forms are read. The layer is `(blind)` or, since the
 pinned toml asks for it, a tag such as `[edge-case]`.
 """
 import os
-import re
 import sys
 
-FINDING = re.compile(r"^\s*-\s*`\[([\w-]+)\]`\s*`\[?([\w-]+)\]?`\s*(?:[(\[]([\w-]+)[)\]])?\s*(.*)$")
+from gate_quality import FINDING  # the gate reads the same rows
 
 
 def findings(path):
