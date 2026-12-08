@@ -3357,6 +3357,16 @@ class TicketsUnitPr(unittest.TestCase):
         self.assertEqual(ado.link_targets(self.PLAN, {"1", "2"}, children=fails, skipped=skipped)[0], [])
         self.assertEqual(skipped[0][0], 10)
 
+    def test_link_pr_outside_a_checkout_uses_the_plan_org(self):
+        ado = load("ado_tickets", "ado_tickets.py")
+        ado.ORG, ado.PROJECT = "https://dev.azure.com/contoso", "P"
+        plan = dict(self.PLAN)
+        ado.plan_org(plan)
+        self.assertEqual(plan["organization"], "https://dev.azure.com/contoso")
+        ado.ORG = ado.PROJECT = None
+        ado.plan_org(plan)
+        self.assertEqual(ado.ORG, "https://dev.azure.com/contoso")
+
     def test_github(self):
         gh = load("gh_tickets", "gh_tickets.py")
         self.assertEqual(gh.work_items_line(self.PLAN, {"2"}, unit_pr=True),

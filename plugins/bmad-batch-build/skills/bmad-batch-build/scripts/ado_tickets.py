@@ -95,6 +95,17 @@ def az(*args: str) -> str:
     return result.stdout.strip()
 
 
+def plan_org(plan: dict) -> None:
+    """Keeps the organization in the plan file when the origin remote gives one
+    (create time), and takes it from there when it does not (--link-pr run from
+    outside a checkout, which failed for 14 PRs with "--organization must be specified")."""
+    global ORG, PROJECT
+    if ORG:
+        plan["organization"], plan["project"] = ORG, PROJECT
+    elif plan.get("organization"):
+        ORG, PROJECT = plan["organization"], plan.get("project")
+
+
 def create(kind: str, title: str, description: str, assignee: str) -> int:
     out = az(
         "boards", "work-item", "create",
@@ -129,6 +140,7 @@ def create_missing(path: str) -> list:
     back; returns the errors."""
     with open(path, encoding="utf-8") as f:
         plan = json.load(f)
+    plan_org(plan)
     errors: list = []
     assignee = az("account", "show", "--query", "user.name", "-o", "tsv")
 
@@ -214,6 +226,7 @@ NOT_LINKED = re.compile(r"^Tickets: not linked\b[^\r\n]*", re.M)  # a CRLF descr
 def link(path: str, pr: str, merged: set, unit_pr: bool = False, only_missing: bool = False) -> None:
     with open(path, encoding="utf-8") as f:
         plan = json.load(f)
+    plan_org(plan)
     skipped: list = []
     stories, tasks, close = link_targets(plan, merged, unit_pr, open_children, skipped)
     for sid, others in skipped:
